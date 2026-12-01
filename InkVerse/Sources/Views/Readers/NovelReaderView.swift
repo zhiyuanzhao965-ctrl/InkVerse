@@ -1,0 +1,390 @@
+import SwiftUI
+
+struct NovelReaderView: View {
+    @Environment(LibraryStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+
+    let item: MediaItem
+
+    @State private var currentChapterIndex: Int
+    @State private var chapterText: String = ""
+    @State private var isLoading: Bool = false
+    @State private var errorMessage: String?
+
+    @State private var showHUD: Bool = false
+    @State private var showTOC: Bool = false
+    @State private var showSettings: Bool = false
+
+    init(item: MediaItem) {
+        self.item = item
+        let clamped = max(0, min(item.lastChapterIndex, max(0, item.chapters.count - 1)))
+        _currentChapterIndex = State(initialValue: clamped)
+    }
+
+    private var currentChapter: Chapter? {
+        guard item.chapters.indices.contains(currentChapterIndex) else { return nil }
+        return item.chapters[currentChapterIndex]
+    }
+
+    private var theme: NovelTheme {
+        store.settings.novelTheme
+    }
+
+    var body: some View {
+        ZStack {
+            theme.backgroundColor.ignoresSafeArea()
+
+            // Main reading area
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: store.settings.paragraphSpacing) {
+                        Color.clear.frame(height: 1).id("chapter-top")
+
+                        if let ch = currentChapter {
+                            Text(ch.title)
+                                .font(readerFont(size: store.settings.fontSize + 4, weight: .bold))
+                                .foregroundStyle(theme.textColor)
+                                .padding(.bottom, 8)
+                        }
+
+                        if isLoading {
+                            HStack {
+                                Spacer()
+                                ProgressView("正在加载章节...")
+                                    .tint(theme.textColor)
+                                Spacer()
+                            }
+                            .padding(.vertical, 60)
+                        } else if let errorMessage {
+                            VStack(spacing: 12) {
+                                Text(errorMessage)
+                                    .foregroundStyle(.red)
+                                Button("重试") {
+                                    Task { await loadCurrentChapter() }
+                                }
+                                .buttonStyle(.borderedProminent)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 40)
+                        } else {
+                            let paragraphs = chapterText
+                                .components(separatedBy: "\n")
+                                .map { $0.trimmingCharacters(in: .whitespaces) }
+                                .filter { !$0.isEmpty }
+
+                            ForEach(Array(paragraphs.enumerated()), id: \.offset) { _, para in
+                                Text("　　" + para)
+                                    .font(readerFont(size: store.settings.fontSize, weight: .regular))
+                                    .foregroundStyle(theme.textColor)
+                                    .lineSpacing(store.settings.lineSpacing)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+
+                            // Bottom chapter navigation buttons
+                            HStack(spacing: 16) {
+                                Button {
+                                    goToChapter(currentChapterIndex - 1)
+                                } label: {
+                                    Label("上一章", systemImage: "chevron.left")
+                                        .frame(maxWidth: .infinity)
+                                }
+                                .buttonStyle(.bordered)
+                                .disabled(currentChapterIndex <= 0)
+
+                                Button {
+                                    goToChapter(currentChapterIndex + 1)
+                                } label: {
+                                    Label("下一章", systemImage: "chevron.right")
+                                        .frame(maxWidth: .infinity)
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .disabled(currentChapterIndex >= item.chapters.count - 1)
+                            }
+                            .padding(.top, 28)
+                            .padding(.bottom, 44)
+                        }
+                    }
+                    .padding(.horizontal, store.settings.horizontalPadding)
+                    .padding(.top, 24)
+                }
+                .onTapGesture {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        showHUD.toggle()
+                    }
+                }
+                .onChange(of: currentChapterIndex) { _, _ in
+                    proxy.scrollTo("chapter-top", anchor: .top)
+                }
+            }
+
+            // Top & Bottom HUD Overlay
+            if showHUD {
+                VStack {
+                    topBar
+                    Spacer()
+                    bottomBar
+                }
+                .transition(.opacity)
+            }
+        }
+        .preferredColorScheme(theme.colorScheme)
+        .statusBarHidden(!showHUD)
+        .task(id: currentChapterIndex) {
+            await loadCurrentChapter()
+        }
+        .sheet(isPresented: $showTOC) {
+            tocSheet
+        }
+        .sheet(isPresented: $showSettings) {
+            settingsSheet
+                .presentationDetents([.medium])
+        }
+    }
+
+    private var topBar: some View {
+        HStack {
+            Button {
+                dismiss()
+            } label: {
+                Image(systemName: "chevron.left")
+                    .font(.title3.weight(.semibold))
+                    .padding(8)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.title)
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+                if let ch = currentChapter {
+                    Text(ch.title)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            Spacer()
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(.ultraThinMaterial)
+    }
+
+    private var bottomBar: some View {
+        VStack(spacing: 12) {
+            if item.chapters.count > 1 {
+                HStack {
+                    Text("\(currentChapterIndex + 1)")
+                        .font(.caption.monospacedDigit())
+                    Slider(
+                        value: Binding(
+                            get: { Double(currentChapterIndex) },
+                            set: { currentChapterIndex = Int($0.rounded()) }
+                        ),
+                        in: 0...Double(max(1, item.chapters.count - 1)),
+                        step: 1
+                    )
+                    Text("\(item.chapters.count)")
+                        .font(.caption.monospacedDigit())
+                }
+            }
+
+            HStack {
+                Button {
+                    showTOC = true
+                } label: {
+                    VStack(spacing: 4) {
+                        Image(systemName: "list.bullet")
+                        Text("目录").font(.caption2)
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+
+                Button {
+                    goToChapter(currentChapterIndex - 1)
+                } label: {
+                    VStack(spacing: 4) {
+                        Image(systemName: "backward.frame")
+                        Text("上一章").font(.caption2)
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .disabled(currentChapterIndex <= 0)
+
+                Button {
+                    goToChapter(currentChapterIndex + 1)
+                } label: {
+                    VStack(spacing: 4) {
+                        Image(systemName: "forward.frame")
+                        Text("下一章").font(.caption2)
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .disabled(currentChapterIndex >= item.chapters.count - 1)
+
+                Button {
+                    showSettings = true
+                } label: {
+                    VStack(spacing: 4) {
+                        Image(systemName: "textformat.size")
+                        Text("排版").font(.caption2)
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .background(.ultraThinMaterial)
+    }
+
+    private var tocSheet: some View {
+        NavigationStack {
+            List(item.chapters) { chapter in
+                Button {
+                    currentChapterIndex = chapter.index
+                    showTOC = false
+                    showHUD = false
+                } label: {
+                    HStack {
+                        Text(chapter.title)
+                            .foregroundStyle(chapter.index == currentChapterIndex ? Color.accentColor : .primary)
+                            .lineLimit(1)
+                        Spacer()
+                        if chapter.index == currentChapterIndex {
+                            Image(systemName: "checkmark")
+                                .foregroundStyle(Color.accentColor)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("目录 (\(item.chapters.count) 章)")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("关闭") { showTOC = false }
+                }
+            }
+        }
+    }
+
+    private var settingsSheet: some View {
+        @Bindable var bindableStore = store
+        return NavigationStack {
+            Form {
+                Section("阅读主题") {
+                    HStack(spacing: 12) {
+                        ForEach(NovelTheme.allCases) { t in
+                            Button {
+                                bindableStore.settings.novelTheme = t
+                                store.saveSettings()
+                            } label: {
+                                VStack(spacing: 6) {
+                                    Circle()
+                                        .fill(t.backgroundColor)
+                                        .overlay(
+                                            Circle().stroke(
+                                                store.settings.novelTheme == t ? Color.accentColor : Color.gray.opacity(0.4),
+                                                lineWidth: store.settings.novelTheme == t ? 3 : 1
+                                            )
+                                        )
+                                        .frame(width: 38, height: 38)
+                                    Text(t.displayName)
+                                        .font(.caption)
+                                        .foregroundStyle(.primary)
+                                }
+                                .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+
+                Section("字体与间距") {
+                    HStack {
+                        Text("字号 \(Int(store.settings.fontSize))")
+                        Slider(value: $bindableStore.settings.fontSize, in: 13...30, step: 1)
+                            .onChange(of: store.settings.fontSize) { _, _ in store.saveSettings() }
+                    }
+                    HStack {
+                        Text("行距 \(Int(store.settings.lineSpacing))")
+                        Slider(value: $bindableStore.settings.lineSpacing, in: 4...22, step: 1)
+                            .onChange(of: store.settings.lineSpacing) { _, _ in store.saveSettings() }
+                    }
+                    HStack {
+                        Text("边距 \(Int(store.settings.horizontalPadding))")
+                        Slider(value: $bindableStore.settings.horizontalPadding, in: 10...36, step: 2)
+                            .onChange(of: store.settings.horizontalPadding) { _, _ in store.saveSettings() }
+                    }
+                    Toggle("使用衬线体 (宋体风格)", isOn: $bindableStore.settings.useSerifFont)
+                        .onChange(of: store.settings.useSerifFont) { _, _ in store.saveSettings() }
+                }
+            }
+            .navigationTitle("阅读设置")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("完成") { showSettings = false }
+                }
+            }
+        }
+    }
+
+    private func readerFont(size: Double, weight: Font.Weight) -> Font {
+        .system(size: size, weight: weight, design: store.settings.useSerifFont ? .serif : .default)
+    }
+
+    private func goToChapter(_ index: Int) {
+        guard item.chapters.indices.contains(index) else { return }
+        currentChapterIndex = index
+    }
+
+    @MainActor
+    private func loadCurrentChapter() async {
+        guard let chapter = currentChapter else {
+            chapterText = ""
+            return
+        }
+
+        store.updateProgress(itemID: item.id, chapterIndex: currentChapterIndex)
+        errorMessage = nil
+
+        if let inline = chapter.localText {
+            chapterText = inline
+            return
+        }
+
+        // Local TXT / EPUB chapter stored on disk
+        if let localURL = store.localFileURL(for: item, relativePath: chapter.url),
+           FileManager.default.fileExists(atPath: localURL.path) {
+            if let text = try? String(contentsOf: localURL, encoding: .utf8) {
+                chapterText = text
+                return
+            }
+        }
+
+        // Check disk cache for online chapter
+        let cacheKey = "\(item.id)_ch_\(chapter.index).txt"
+        let cacheURL = store.cacheDirectory.appendingPathComponent(cacheKey)
+        if let cached = try? String(contentsOf: cacheURL, encoding: .utf8), !cached.isEmpty {
+            chapterText = cached
+            return
+        }
+
+        // Fetch from custom rule source
+        guard let rule = store.rule(for: item.ruleSourceID) else {
+            errorMessage = "未找到对应的书源规则"
+            return
+        }
+
+        isLoading = true
+        do {
+            let text = try await RuleEngine.shared.fetchNovelChapterText(chapterURL: chapter.url, using: rule)
+            try? text.write(to: cacheURL, atomically: true, encoding: .utf8)
+            chapterText = text
+            isLoading = false
+        } catch {
+            isLoading = false
+            errorMessage = error.localizedDescription
+        }
+    }
+}
