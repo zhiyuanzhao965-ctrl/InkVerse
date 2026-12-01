@@ -1,5 +1,7 @@
 import Foundation
+import PDFKit
 import SwiftSoup
+import UIKit
 import ZIPFoundation
 
 enum LocalImportError: LocalizedError {
@@ -9,9 +11,12 @@ enum LocalImportError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .unsupportedFormat(let ext): return "不支持的文件格式：.\(ext)（支持 TXT / EPUB / CBZ / ZIP）"
-        case .unreadableFile: return "无法读取该文件内容"
-        case .emptyArchive: return "压缩包中未找到可阅读的章节或图片"
+        case .unsupportedFormat(let ext):
+            return "不支持的文件格式：.\(ext)（支持 PDF / EPUB / TXT / CBZ / ZIP / MD / HTML / RTF / DOCX / FB2 / 图片）"
+        case .unreadableFile:
+            return "无法读取该文件内容"
+        case .emptyArchive:
+            return "文件中未找到可阅读的章节或图片"
         }
     }
 }
@@ -35,19 +40,86 @@ struct LocalFileImporter {
 
         do {
             switch ext {
+            case "pdf":
+                return try importPDF(from: sourceURL, fallbackTitle: baseTitle, folderName: folderName, destFolder: destFolder)
             case "txt":
                 return try importTXT(from: sourceURL, title: baseTitle, folderName: folderName, destFolder: destFolder)
+            case "md", "markdown":
+                return try importMarkdown(from: sourceURL, title: baseTitle, folderName: folderName, destFolder: destFolder)
+            case "html", "htm":
+                return try importHTML(from: sourceURL, fallbackTitle: baseTitle, folderName: folderName, destFolder: destFolder)
+            case "rtf":
+                return try importRTF(from: sourceURL, title: baseTitle, folderName: folderName, destFolder: destFolder)
+            case "docx":
+                return try importDOCX(from: sourceURL, title: baseTitle, folderName: folderName, destFolder: destFolder)
+            case "fb2":
+                return try importFB2(from: sourceURL, fallbackTitle: baseTitle, folderName: folderName, destFolder: destFolder)
             case "epub":
                 return try importEPUB(from: sourceURL, fallbackTitle: baseTitle, folderName: folderName, destFolder: destFolder)
             case "cbz", "zip":
                 return try importCBZ(from: sourceURL, title: baseTitle, folderName: folderName, destFolder: destFolder)
             default:
+                if imageExtensions.contains(ext) {
+                    return try importSingleImage(from: sourceURL, title: baseTitle, folderName: folderName, destFolder: destFolder)
+                }
                 throw LocalImportError.unsupportedFormat(ext)
             }
         } catch {
             try? FileManager.default.removeItem(at: destFolder)
             throw error
         }
+    }
+
+    // MARK: - PDF Import (Native PDFKit + Cover Thumbnail)
+
+    private static func importPDF(
+        from sourceURL: URL,
+        fallbackTitle: String,
+        folderName: String,
+        destFolder: URL
+    ) throws -> MediaItem {
+        let destPDF = destFolder.appendingPathComponent("document.pdf")
+        try FileManager.default.copyItem(at: sourceURL, to: destPDF)
+
+        guard let doc = PDFDocument(url: destPDF), doc.pageCount > 0 else {
+            throw LocalImportError.unreadableFile
+        }
+
+        let attrs = doc.documentAttributes
+        let metaTitle = (attrs?[PDFDocumentAttribute.titleAttribute] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let metaAuthor = (attrs?[PDFDocumentAttribute.authorAttribute] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let title = (metaTitle?.isEmpty == false) ? metaTitle! : fallbackTitle
+        let author = (metaAuthor?.isEmpty == false) ? metaAuthor! : "PDF 文档"
+
+        // Render first page as cover thumbnail
+        var localCoverPath: String?
+        if let firstPage = doc.page(at: 0) {
+            let thumb = firstPage.thumbnail(of: CGSize(width: 480, height: 720), for: .mediaBox)
+            if let jpeg = thumb.jpegData(compressionQuality: 0.82) {
+                let coverURL = destFolder.appendingPathComponent("cover.jpg")
+                try? jpeg.write(to: coverURL, options: .atomic)
+                localCoverPath = "cover.jpg"
+            }
+        }
+
+        // Represent pages in chapters array so progress & total page count work seamlessly
+        let chapters = (0..<doc.pageCount).map { idx in
+            Chapter(title: "第 \(idx + 1) 页", index: idx, url: "document.pdf")
+        }
+
+        return MediaItem(
+            title: title,
+            author: author,
+            summary: "共 \(doc.pageCount) 页 · PDF 文档 / 漫画",
+            mediaType: .novel,
+            origin: .localPDF,
+            localCoverPath: localCoverPath,
+            localFolderName: folderName,
+            chapters: chapters
+        )
     }
 
     // MARK: - TXT Import (UTF-8 / GB18030 Auto-Detection + Chapter Split)
@@ -72,6 +144,237 @@ struct LocalFileImporter {
             origin: .localTXT,
             localFolderName: folderName,
             chapters: chapters
+        )
+    }
+
+    // MARK: - Markdown Import
+
+    private static func importMarkdown(
+        from sourceURL: URL,
+        title: String,
+        folderName: String,
+        destFolder: URL
+    ) throws -> MediaItem {
+        let data = try Data(contentsOf: sourceURL)
+        guard let raw = decodeTextData(data) else {
+            throw LocalImportError.unreadableFile
+        }
+
+        let normalized = raw
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+
+        let headingPattern = #"(?m)^#{1,2}[ \t]+(.+)$"#
+        let regex = try? NSRegularExpression(pattern: headingPattern, options: [])
+        let nsText = normalized as NSString
+        let matches = regex?.matches(in: normalized, options: [], range: NSRange(location: 0, length: nsText.length)) ?? []
+
+        var chapters: [Chapter] = []
+        if matches.isEmpty {
+            chapters = splitTXTIntoChapters(normalized, destFolder: destFolder)
+        } else {
+            for i in 0..<matches.count {
+                let match = matches[i]
+                let heading = nsText.substring(with: match.range(at: 1)).trimmingCharacters(in: .whitespacesAndNewlines)
+                let start = match.range.location + match.range.length
+                let end = (i + 1 < matches.count) ? matches[i + 1].range.location : nsText.length
+                let body = nsText.substring(with: NSRange(location: start, length: max(0, end - start)))
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let fileName = "chapter_\(chapters.count).txt"
+                try? body.write(to: destFolder.appendingPathComponent(fileName), atomically: true, encoding: .utf8)
+                chapters.append(Chapter(title: heading, index: chapters.count, url: fileName))
+            }
+        }
+
+        return MediaItem(
+            title: title,
+            author: "Markdown",
+            summary: "共 \(chapters.count) 节 · Markdown 文档",
+            mediaType: .novel,
+            origin: .localMarkdown,
+            localFolderName: folderName,
+            chapters: chapters
+        )
+    }
+
+    // MARK: - HTML Import
+
+    private static func importHTML(
+        from sourceURL: URL,
+        fallbackTitle: String,
+        folderName: String,
+        destFolder: URL
+    ) throws -> MediaItem {
+        let data = try Data(contentsOf: sourceURL)
+        guard let html = decodeTextData(data),
+              let doc = try? SwiftSoup.parse(html) else {
+            throw LocalImportError.unreadableFile
+        }
+        let docTitle = (try? doc.title())?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = (docTitle?.isEmpty == false) ? docTitle! : fallbackTitle
+        let text = extractCleanText(from: doc)
+        guard !text.isEmpty else { throw LocalImportError.unreadableFile }
+
+        let chapters = splitTXTIntoChapters(text, destFolder: destFolder)
+        return MediaItem(
+            title: title,
+            author: "HTML 网页",
+            summary: "共 \(chapters.count) 章 · HTML 文档",
+            mediaType: .novel,
+            origin: .localHTML,
+            localFolderName: folderName,
+            chapters: chapters
+        )
+    }
+
+    // MARK: - RTF Import
+
+    private static func importRTF(
+        from sourceURL: URL,
+        title: String,
+        folderName: String,
+        destFolder: URL
+    ) throws -> MediaItem {
+        let data = try Data(contentsOf: sourceURL)
+        let attributed = try NSAttributedString(
+            data: data,
+            options: [.documentType: NSAttributedString.DocumentType.rtf],
+            documentAttributes: nil
+        )
+        let text = attributed.string
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw LocalImportError.unreadableFile
+        }
+        let chapters = splitTXTIntoChapters(text, destFolder: destFolder)
+        return MediaItem(
+            title: title,
+            author: "RTF 文档",
+            summary: "共 \(chapters.count) 章 · RTF 富文本",
+            mediaType: .novel,
+            origin: .localRTF,
+            localFolderName: folderName,
+            chapters: chapters
+        )
+    }
+
+    // MARK: - DOCX Import (ZIP + word/document.xml)
+
+    private static func importDOCX(
+        from sourceURL: URL,
+        title: String,
+        folderName: String,
+        destFolder: URL
+    ) throws -> MediaItem {
+        let extractedDir = destFolder.appendingPathComponent("docx_raw", isDirectory: true)
+        try FileManager.default.createDirectory(at: extractedDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: extractedDir) }
+
+        try FileManager.default.unzipItem(at: sourceURL, to: extractedDir)
+        let docXMLURL = extractedDir.appendingPathComponent("word/document.xml")
+        guard let xmlData = try? Data(contentsOf: docXMLURL),
+              let xmlStr = decodeTextData(xmlData),
+              let xmlDoc = try? SwiftSoup.parse(xmlStr, "", Parser.xmlParser()) else {
+            throw LocalImportError.unreadableFile
+        }
+
+        let paragraphs = (try? xmlDoc.select("p, w|p").array()) ?? []
+        let lines = paragraphs.compactMap { p -> String? in
+            let t = ((try? p.text()) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return t.isEmpty ? nil : t
+        }
+        let fullText = lines.joined(separator: "\n\n")
+        guard !fullText.isEmpty else { throw LocalImportError.unreadableFile }
+
+        let chapters = splitTXTIntoChapters(fullText, destFolder: destFolder)
+        return MediaItem(
+            title: title,
+            author: "Word 文档",
+            summary: "共 \(chapters.count) 章 · DOCX 文档",
+            mediaType: .novel,
+            origin: .localDOCX,
+            localFolderName: folderName,
+            chapters: chapters
+        )
+    }
+
+    // MARK: - FB2 (FictionBook) Import
+
+    private static func importFB2(
+        from sourceURL: URL,
+        fallbackTitle: String,
+        folderName: String,
+        destFolder: URL
+    ) throws -> MediaItem {
+        let data = try Data(contentsOf: sourceURL)
+        guard let xmlStr = decodeTextData(data),
+              let doc = try? SwiftSoup.parse(xmlStr, "", Parser.xmlParser()) else {
+            throw LocalImportError.unreadableFile
+        }
+
+        let metaTitle = (try? doc.select("book-title").first()?.text())?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let firstName = (try? doc.select("author first-name").first()?.text()) ?? ""
+        let lastName = (try? doc.select("author last-name").first()?.text()) ?? ""
+        let authorName = "\(firstName) \(lastName)".trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let sections = (try? doc.select("body > section").array()) ?? []
+        var chapters: [Chapter] = []
+
+        for (idx, sec) in sections.enumerated() {
+            let chTitle = (try? sec.select("title").first()?.text())?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let pList = (try? sec.select("p").array()) ?? []
+            let body = pList.compactMap { try? $0.text() }.joined(separator: "\n\n")
+            guard !body.isEmpty else { continue }
+            let fileName = "chapter_\(chapters.count).txt"
+            try? body.write(to: destFolder.appendingPathComponent(fileName), atomically: true, encoding: .utf8)
+            chapters.append(
+                Chapter(
+                    title: (chTitle?.isEmpty == false) ? chTitle! : "第 \(idx + 1) 章",
+                    index: chapters.count,
+                    url: fileName
+                )
+            )
+        }
+
+        if chapters.isEmpty {
+            let fallbackText = (try? doc.select("body").text()) ?? ""
+            guard !fallbackText.isEmpty else { throw LocalImportError.emptyArchive }
+            chapters = splitTXTIntoChapters(fallbackText, destFolder: destFolder)
+        }
+
+        return MediaItem(
+            title: (metaTitle?.isEmpty == false) ? metaTitle! : fallbackTitle,
+            author: authorName.isEmpty ? "FB2 电子书" : authorName,
+            summary: "共 \(chapters.count) 章 · FB2 电子书",
+            mediaType: .novel,
+            origin: .localFB2,
+            localFolderName: folderName,
+            chapters: chapters
+        )
+    }
+
+    // MARK: - Single Image Import
+
+    private static func importSingleImage(
+        from sourceURL: URL,
+        title: String,
+        folderName: String,
+        destFolder: URL
+    ) throws -> MediaItem {
+        let ext = sourceURL.pathExtension.lowercased()
+        let fileName = "page_0.\(ext)"
+        let destImage = destFolder.appendingPathComponent(fileName)
+        try FileManager.default.copyItem(at: sourceURL, to: destImage)
+
+        let chapter = Chapter(title: "图片 (1P)", index: 0, url: "", localImagePaths: [fileName])
+        return MediaItem(
+            title: title,
+            author: "本地图片",
+            summary: "1 张图片",
+            mediaType: .manga,
+            origin: .localCBZ,
+            localCoverPath: fileName,
+            localFolderName: folderName,
+            chapters: [chapter]
         )
     }
 
@@ -105,7 +408,6 @@ struct LocalFileImporter {
         var chapters: [Chapter] = []
 
         if matches.isEmpty {
-            // Split into chunks of ~8000 characters if no chapter headings found
             let chunkSize = 8000
             var offset = 0
             var idx = 0
@@ -121,7 +423,6 @@ struct LocalFileImporter {
             return chapters
         }
 
-        // Handle preface before first chapter heading
         if matches[0].range.location > 80 {
             let preface = nsText.substring(with: NSRange(location: 0, length: matches[0].range.location))
                 .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -162,7 +463,6 @@ struct LocalFileImporter {
         try FileManager.default.createDirectory(at: extractedDir, withIntermediateDirectories: true)
         try FileManager.default.unzipItem(at: sourceURL, to: extractedDir)
 
-        // Locate OPF path from META-INF/container.xml
         let containerURL = extractedDir.appendingPathComponent("META-INF/container.xml")
         var opfURL: URL?
         if let containerXML = try? String(contentsOf: containerURL, encoding: .utf8),
@@ -197,19 +497,15 @@ struct LocalFileImporter {
                 bookSummary = d
             }
 
-            // Build manifest map: id -> href
             var manifest: [String: String] = [:]
-            var manifestMediaTypes: [String: String] = [:]
             if let items = try? opfDoc.select("manifest item") {
                 for el in items.array() {
                     if let id = try? el.attr("id"), let href = try? el.attr("href") {
                         manifest[id] = href.removingPercentEncoding ?? href
-                        manifestMediaTypes[id] = (try? el.attr("media-type")) ?? ""
                     }
                 }
             }
 
-            // Try to find cover image
             if let coverMeta = try? opfDoc.select("meta[name=cover]").first()?.attr("content"),
                let coverHref = manifest[coverMeta] {
                 let coverSrc = opfBaseDir.appendingPathComponent(coverHref)
@@ -220,7 +516,6 @@ struct LocalFileImporter {
                 }
             }
 
-            // Read spine order
             let spineRefs = (try? opfDoc.select("spine itemref").array()) ?? []
             for (idx, itemRef) in spineRefs.enumerated() {
                 guard let idref = try? itemRef.attr("idref"),
@@ -242,7 +537,6 @@ struct LocalFileImporter {
             }
         }
 
-        // Remove raw extracted epub to save space after converting chapters
         try? FileManager.default.removeItem(at: extractedDir)
 
         guard !chapters.isEmpty else {
@@ -263,7 +557,6 @@ struct LocalFileImporter {
 
     private static func extractCleanText(from doc: Document) -> String {
         guard let body = doc.body() else { return "" }
-        // Preserve paragraph breaks cleanly
         _ = try? body.select("br").after("\\n")
         _ = try? body.select("p, div, h1, h2, h3, h4, li").after("\\n\\n")
         let raw = (try? body.text()) ?? ""
@@ -287,7 +580,6 @@ struct LocalFileImporter {
         try FileManager.default.createDirectory(at: imagesRoot, withIntermediateDirectories: true)
         try FileManager.default.unzipItem(at: sourceURL, to: imagesRoot)
 
-        // Collect all image files grouped by their parent folder
         var grouped: [String: [String]] = [:]
         if let enumerator = FileManager.default.enumerator(
             at: imagesRoot,

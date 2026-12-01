@@ -55,6 +55,16 @@
 	<array>
 		<dict>
 			<key>CFBundleTypeName</key>
+			<string>PDF Document</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>com.adobe.pdf</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
 			<string>EPUB Document</string>
 			<key>LSHandlerRank</key>
 			<string>Alternate</string>
@@ -65,12 +75,16 @@
 		</dict>
 		<dict>
 			<key>CFBundleTypeName</key>
-			<string>Plain Text Novel</string>
+			<string>Text &amp; E-Book Documents</string>
 			<key>LSHandlerRank</key>
 			<string>Alternate</string>
 			<key>LSItemContentTypes</key>
 			<array>
 				<string>public.plain-text</string>
+				<string>net.daringfireball.markdown</string>
+				<string>public.html</string>
+				<string>public.rtf</string>
+				<string>org.openxmlformats.wordprocessingml.document</string>
 			</array>
 		</dict>
 		<dict>

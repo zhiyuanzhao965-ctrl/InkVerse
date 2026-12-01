@@ -25,6 +25,12 @@ enum SourceOrigin: String, Codable {
     case localTXT
     case localEPUB
     case localCBZ
+    case localPDF
+    case localMarkdown
+    case localHTML
+    case localRTF
+    case localDOCX
+    case localFB2
     case customRule
     case opds
 
@@ -33,6 +39,12 @@ enum SourceOrigin: String, Codable {
         case .localTXT: return "TXT"
         case .localEPUB: return "EPUB"
         case .localCBZ: return "CBZ"
+        case .localPDF: return "PDF"
+        case .localMarkdown: return "MD"
+        case .localHTML: return "HTML"
+        case .localRTF: return "RTF"
+        case .localDOCX: return "DOCX"
+        case .localFB2: return "FB2"
         case .customRule: return "在线源"
         case .opds: return "OPDS"
         }
@@ -144,6 +156,11 @@ struct MediaItem: Identifiable, Codable, Hashable {
     }
 
     var progressDescription: String {
+        if origin == .localPDF {
+            let total = max(1, chapters.count)
+            let current = min(max(lastPageIndex + 1, 1), total)
+            return "第 \(current) / \(total) 页"
+        }
         guard !chapters.isEmpty else { return "暂无章节" }
         let current = min(max(lastChapterIndex + 1, 1), chapters.count)
         return "第 \(current) / \(chapters.count) 章"

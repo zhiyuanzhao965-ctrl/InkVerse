@@ -123,7 +123,9 @@ struct BookshelfView: View {
             }
             .fullScreenCover(item: $activeReaderItem) { item in
                 let latest = store.findItem(id: item.id) ?? item
-                if latest.mediaType == .novel {
+                if latest.origin == .localPDF {
+                    PDFReaderView(item: latest)
+                } else if latest.mediaType == .novel {
                     NovelReaderView(item: latest)
                 } else {
                     MangaReaderView(item: latest)
@@ -133,7 +135,11 @@ struct BookshelfView: View {
                 NavigationStack {
                     MediaDetailView(item: item) { selectedChapterIndex in
                         var updated = store.findItem(id: item.id) ?? item
-                        updated.lastChapterIndex = selectedChapterIndex
+                        if updated.origin == .localPDF {
+                            updated.lastPageIndex = selectedChapterIndex
+                        } else {
+                            updated.lastChapterIndex = selectedChapterIndex
+                        }
                         store.addOrUpdateItem(updated)
                         detailItem = nil
                         activeReaderItem = updated
@@ -144,9 +150,12 @@ struct BookshelfView: View {
     }
 
     private var allowedImportTypes: [UTType] {
-        var types: [UTType] = [.plainText, .zip]
-        if let epub = UTType(filenameExtension: "epub") { types.append(epub) }
-        if let cbz = UTType(filenameExtension: "cbz") { types.append(cbz) }
+        var types: [UTType] = [.pdf, .plainText, .zip, .html, .rtf, .image]
+        for ext in ["epub", "cbz", "md", "markdown", "docx", "fb2"] {
+            if let ut = UTType(filenameExtension: ext) {
+                types.append(ut)
+            }
+        }
         return types
     }
 
@@ -154,7 +163,7 @@ struct BookshelfView: View {
         ContentUnavailableView {
             Label("书架还是空的", systemImage: "books.vertical")
         } description: {
-            Text("点击右上角 + 导入本地 TXT / EPUB / CBZ 漫画包，或在「发现」「云端」添加在线作品。")
+            Text("点击右上角 + 导入本地 PDF / EPUB / TXT / CBZ / MD / DOCX / HTML / RTF / FB2，或在「发现」「云端」添加在线作品。")
         } actions: {
             Button("导入本地文件") {
                 showFileImporter = true

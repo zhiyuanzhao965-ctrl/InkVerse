@@ -64,15 +64,16 @@ struct SettingsView: View {
                     HStack {
                         Text("版本")
                         Spacer()
-                        Text("1.0.0 (自签版)")
+                        Text("1.0.2 (自签版)")
                             .foregroundStyle(.secondary)
                     }
                     HStack {
                         Text("支持格式")
                         Spacer()
-                        Text("TXT / EPUB / CBZ / ZIP / OPDS / 自定义源")
+                        Text("PDF / EPUB / TXT / CBZ / ZIP / MD / DOCX / HTML / RTF / FB2")
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.trailing)
                     }
                 }
             }

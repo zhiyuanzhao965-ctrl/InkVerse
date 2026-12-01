@@ -113,8 +113,13 @@ struct OPDSBrowserView: View {
     }
 
     private func preferredAcquisitionLink(from links: [OPDSLink]) -> OPDSLink? {
-        links.first(where: { $0.type.contains("epub") || $0.type.contains("cbz") || $0.type.contains("zip") || $0.type.contains("text/plain") })
-            ?? links.first
+        links.first(where: {
+            $0.type.contains("epub")
+                || $0.type.contains("pdf")
+                || $0.type.contains("cbz")
+                || $0.type.contains("zip")
+                || $0.type.contains("text/plain")
+        }) ?? links.first
     }
 
     private func downloadAndImport(entry: OPDSEntry, link: OPDSLink) {
@@ -129,6 +134,8 @@ struct OPDSBrowserView: View {
                 let ext: String
                 if let suggested, !(suggested as NSString).pathExtension.isEmpty {
                     ext = (suggested as NSString).pathExtension
+                } else if link.type.contains("pdf") {
+                    ext = "pdf"
                 } else if link.type.contains("epub") {
                     ext = "epub"
                 } else if link.type.contains("cbz") || link.type.contains("zip") {
