@@ -180,7 +180,7 @@ struct MangaReaderView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .background(.ultraThinMaterial)
+        .background(.ultraThinMaterial, ignoresSafeAreaEdges: .top)
     }
 
     private var bottomBar: some View {
@@ -240,7 +240,7 @@ struct MangaReaderView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
-        .background(.ultraThinMaterial)
+        .background(.ultraThinMaterial, ignoresSafeAreaEdges: .bottom)
     }
 
     private var tocSheet: some View {

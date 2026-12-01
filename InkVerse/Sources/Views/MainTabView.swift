@@ -39,7 +39,7 @@ struct MainTabView: View {
                     .padding(.horizontal, 16)
                     .padding(.vertical, 10)
                     .background(.black.opacity(0.82), in: Capsule())
-                    .padding(.bottom, 64)
+                    .padding(.bottom, 92)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                     .animation(.spring(duration: 0.25), value: toast)
             }

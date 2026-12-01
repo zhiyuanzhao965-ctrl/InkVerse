@@ -37,7 +37,9 @@ struct BookshelfView: View {
     }
 
     private let gridColumns = [
-        GridItem(.adaptive(minimum: 108, maximum: 145), spacing: 14)
+        GridItem(.flexible(), spacing: 14),
+        GridItem(.flexible(), spacing: 14),
+        GridItem(.flexible(), spacing: 14)
     ]
 
     var body: some View {
@@ -167,9 +169,11 @@ struct BookshelfView: View {
         } label: {
             VStack(alignment: .leading, spacing: 6) {
                 ZStack(alignment: .topTrailing) {
-                    coverView(for: item)
-                        .frame(height: 152)
-                        .frame(maxWidth: .infinity)
+                    Color.clear
+                        .aspectRatio(2.0 / 3.0, contentMode: .fit)
+                        .overlay {
+                            coverView(for: item)
+                        }
                         .clipShape(RoundedRectangle(cornerRadius: 10))
                         .shadow(color: .black.opacity(0.12), radius: 4, y: 2)
 

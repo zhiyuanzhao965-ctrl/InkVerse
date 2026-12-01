@@ -52,6 +52,8 @@ jobs:
             echo "Error: InkVerse.app not found at $APP_PATH"
             exit 1
           fi
+          plutil -p "$APP_PATH/Info.plist"
+          plutil -extract UILaunchScreen raw "$APP_PATH/Info.plist" >/dev/null
           mkdir -p build/Payload
           cp -R "$APP_PATH" build/Payload/
           cd build
