@@ -25,49 +25,51 @@ struct LocalFileImporter {
     static let imageExtensions: Set<String> = ["jpg", "jpeg", "png", "webp", "gif", "heic", "bmp"]
 
     static func importFile(from sourceURL: URL, booksDirectory: URL) async throws -> MediaItem {
-        let needsSecurityScope = sourceURL.startAccessingSecurityScopedResource()
-        defer {
-            if needsSecurityScope {
-                sourceURL.stopAccessingSecurityScopedResource()
-            }
-        }
-
-        let ext = sourceURL.pathExtension.lowercased()
-        let baseTitle = sourceURL.deletingPathExtension().lastPathComponent
-        let folderName = UUID().uuidString
-        let destFolder = booksDirectory.appendingPathComponent(folderName, isDirectory: true)
-        try FileManager.default.createDirectory(at: destFolder, withIntermediateDirectories: true)
-
-        do {
-            switch ext {
-            case "pdf":
-                return try importPDF(from: sourceURL, fallbackTitle: baseTitle, folderName: folderName, destFolder: destFolder)
-            case "txt":
-                return try importTXT(from: sourceURL, title: baseTitle, folderName: folderName, destFolder: destFolder)
-            case "md", "markdown":
-                return try importMarkdown(from: sourceURL, title: baseTitle, folderName: folderName, destFolder: destFolder)
-            case "html", "htm":
-                return try importHTML(from: sourceURL, fallbackTitle: baseTitle, folderName: folderName, destFolder: destFolder)
-            case "rtf":
-                return try importRTF(from: sourceURL, title: baseTitle, folderName: folderName, destFolder: destFolder)
-            case "docx":
-                return try importDOCX(from: sourceURL, title: baseTitle, folderName: folderName, destFolder: destFolder)
-            case "fb2":
-                return try importFB2(from: sourceURL, fallbackTitle: baseTitle, folderName: folderName, destFolder: destFolder)
-            case "epub":
-                return try importEPUB(from: sourceURL, fallbackTitle: baseTitle, folderName: folderName, destFolder: destFolder)
-            case "cbz", "zip":
-                return try importCBZ(from: sourceURL, title: baseTitle, folderName: folderName, destFolder: destFolder)
-            default:
-                if imageExtensions.contains(ext) {
-                    return try importSingleImage(from: sourceURL, title: baseTitle, folderName: folderName, destFolder: destFolder)
+        try await Task.detached(priority: .userInitiated) {
+            let needsSecurityScope = sourceURL.startAccessingSecurityScopedResource()
+            defer {
+                if needsSecurityScope {
+                    sourceURL.stopAccessingSecurityScopedResource()
                 }
-                throw LocalImportError.unsupportedFormat(ext)
             }
-        } catch {
-            try? FileManager.default.removeItem(at: destFolder)
-            throw error
-        }
+
+            let ext = sourceURL.pathExtension.lowercased()
+            let baseTitle = sourceURL.deletingPathExtension().lastPathComponent
+            let folderName = UUID().uuidString
+            let destFolder = booksDirectory.appendingPathComponent(folderName, isDirectory: true)
+            try FileManager.default.createDirectory(at: destFolder, withIntermediateDirectories: true)
+
+            do {
+                switch ext {
+                case "pdf":
+                    return try importPDF(from: sourceURL, fallbackTitle: baseTitle, folderName: folderName, destFolder: destFolder)
+                case "txt":
+                    return try importTXT(from: sourceURL, title: baseTitle, folderName: folderName, destFolder: destFolder)
+                case "md", "markdown":
+                    return try importMarkdown(from: sourceURL, title: baseTitle, folderName: folderName, destFolder: destFolder)
+                case "html", "htm":
+                    return try importHTML(from: sourceURL, fallbackTitle: baseTitle, folderName: folderName, destFolder: destFolder)
+                case "rtf":
+                    return try importRTF(from: sourceURL, title: baseTitle, folderName: folderName, destFolder: destFolder)
+                case "docx":
+                    return try importDOCX(from: sourceURL, title: baseTitle, folderName: folderName, destFolder: destFolder)
+                case "fb2":
+                    return try importFB2(from: sourceURL, fallbackTitle: baseTitle, folderName: folderName, destFolder: destFolder)
+                case "epub":
+                    return try importEPUB(from: sourceURL, fallbackTitle: baseTitle, folderName: folderName, destFolder: destFolder)
+                case "cbz", "zip":
+                    return try importCBZ(from: sourceURL, title: baseTitle, folderName: folderName, destFolder: destFolder)
+                default:
+                    if imageExtensions.contains(ext) {
+                        return try importSingleImage(from: sourceURL, title: baseTitle, folderName: folderName, destFolder: destFolder)
+                    }
+                    throw LocalImportError.unsupportedFormat(ext)
+                }
+            } catch {
+                try? FileManager.default.removeItem(at: destFolder)
+                throw error
+            }
+        }.value
     }
 
     // MARK: - PDF Import (Native PDFKit + Cover Thumbnail)

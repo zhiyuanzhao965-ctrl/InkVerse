@@ -9,6 +9,7 @@ struct BookshelfView: View {
     @State private var isGridLayout: Bool = true
     @State private var showFileImporter: Bool = false
     @State private var isImporting: Bool = false
+    @State private var importError: String?
     @State private var activeReaderItem: MediaItem?
     @State private var detailItem: MediaItem?
 
@@ -114,12 +115,19 @@ struct BookshelfView: View {
                     }
                 }
             }
-            .fileImporter(
-                isPresented: $showFileImporter,
-                allowedContentTypes: allowedImportTypes,
-                allowsMultipleSelection: true
-            ) { result in
-                handleFileImport(result)
+            .sheet(isPresented: $showFileImporter) {
+                DocumentPicker(contentTypes: [.item], allowsMultipleSelection: true) { urls in
+                    importURLs(urls)
+                }
+                .ignoresSafeArea()
+            }
+            .alert("导入失败", isPresented: Binding(
+                get: { importError != nil },
+                set: { if !$0 { importError = nil } }
+            )) {
+                Button("好", role: .cancel) { importError = nil }
+            } message: {
+                Text(importError ?? "")
             }
             .fullScreenCover(item: $activeReaderItem) { item in
                 let latest = store.findItem(id: item.id) ?? item
@@ -147,16 +155,6 @@ struct BookshelfView: View {
                 }
             }
         }
-    }
-
-    private var allowedImportTypes: [UTType] {
-        var types: [UTType] = [.pdf, .plainText, .zip, .html, .rtf, .image]
-        for ext in ["epub", "cbz", "md", "markdown", "docx", "fb2"] {
-            if let ut = UTType(filenameExtension: ext) {
-                types.append(ut)
-            }
-        }
-        return types
     }
 
     private var emptyStateView: some View {
@@ -308,35 +306,32 @@ struct BookshelfView: View {
         }
     }
 
-    private func handleFileImport(_ result: Result<[URL], Error>) {
-        switch result {
-        case .success(let urls):
-            guard !urls.isEmpty else { return }
-            isImporting = true
-            Task {
-                var importedCount = 0
-                var lastError: String?
-                for url in urls {
-                    do {
-                        let item = try await LocalFileImporter.importFile(
-                            from: url,
-                            booksDirectory: store.booksDirectory
-                        )
-                        store.addOrUpdateItem(item)
-                        importedCount += 1
-                    } catch {
-                        lastError = error.localizedDescription
-                    }
-                }
-                isImporting = false
-                if importedCount > 0 {
-                    store.showToast("成功导入 \(importedCount) 部作品")
-                } else if let lastError {
-                    store.showToast("导入失败：\(lastError)")
+    private func importURLs(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        isImporting = true
+        let booksDir = store.booksDirectory
+        Task {
+            var importedCount = 0
+            var lastError: String?
+            for url in urls {
+                do {
+                    let item = try await LocalFileImporter.importFile(
+                        from: url,
+                        booksDirectory: booksDir
+                    )
+                    store.addOrUpdateItem(item)
+                    importedCount += 1
+                } catch {
+                    lastError = error.localizedDescription
                 }
             }
-        case .failure(let error):
-            store.showToast("选择文件失败：\(error.localizedDescription)")
+            isImporting = false
+            if importedCount > 0 {
+                store.showToast("成功导入 \(importedCount) 部作品")
+            }
+            if let lastError, importedCount == 0 {
+                importError = lastError
+            }
         }
     }
 }
