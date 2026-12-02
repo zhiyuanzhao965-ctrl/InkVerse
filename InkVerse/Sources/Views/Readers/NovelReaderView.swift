@@ -14,6 +14,11 @@ struct NovelReaderView: View {
     @State private var showHUD: Bool = false
     @State private var showTOC: Bool = false
     @State private var showSettings: Bool = false
+    @State private var showNoteSheet: Bool = false
+    @State private var draftNoteText: String = ""
+    @State private var showSearchSheet: Bool = false
+    @State private var searchKeyword: String = ""
+    @State private var tts = TTSManager.shared
 
     init(item: MediaItem) {
         self.item = item
@@ -139,11 +144,22 @@ struct NovelReaderView: View {
             settingsSheet
                 .presentationDetents([.medium])
         }
+        .sheet(isPresented: $showNoteSheet) {
+            noteSheet
+                .presentationDetents([.medium])
+        }
+        .sheet(isPresented: $showSearchSheet) {
+            inBookSearchSheet
+        }
+        .onDisappear {
+            tts.stop()
+        }
     }
 
     private var topBar: some View {
         HStack {
             Button {
+                tts.stop()
                 dismiss()
             } label: {
                 Image(systemName: "chevron.left")
@@ -162,6 +178,29 @@ struct NovelReaderView: View {
                 }
             }
             Spacer()
+            Button {
+                showSearchSheet = true
+            } label: {
+                Image(systemName: "magnifyingglass")
+                    .padding(6)
+            }
+            Button {
+                store.toggleBookmark(
+                    bookID: item.id,
+                    chapterIndex: currentChapterIndex,
+                    title: currentChapter?.title ?? "第 \(currentChapterIndex + 1) 章"
+                )
+            } label: {
+                let marked = store.isBookmarked(bookID: item.id, chapterIndex: currentChapterIndex)
+                Image(systemName: marked ? "bookmark.fill" : "bookmark")
+                    .padding(6)
+            }
+            Button {
+                showNoteSheet = true
+            } label: {
+                Image(systemName: "square.and.pencil")
+                    .padding(6)
+            }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
@@ -170,6 +209,28 @@ struct NovelReaderView: View {
 
     private var bottomBar: some View {
         VStack(spacing: 12) {
+            if tts.isSpeaking {
+                HStack(spacing: 12) {
+                    Image(systemName: "waveform")
+                        .foregroundStyle(Color.accentColor)
+                    Text(tts.isPaused ? "听书已暂停" : "正在朗读本章...")
+                        .font(.caption)
+                    Spacer()
+                    Button(tts.isPaused ? "继续" : "暂停") {
+                        tts.togglePause()
+                    }
+                    .font(.caption.bold())
+                    Button("停止") {
+                        tts.stop()
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+            }
+
             if item.chapters.count > 1 {
                 HStack {
                     Text("\(currentChapterIndex + 1)")
@@ -195,6 +256,17 @@ struct NovelReaderView: View {
                         Image(systemName: "list.bullet")
                         Text("目录").font(.caption2)
                     }
+                    .frame(maxWidth: .infinity)
+                }
+
+                Button {
+                    toggleTTS()
+                } label: {
+                    VStack(spacing: 4) {
+                        Image(systemName: tts.isSpeaking ? "headphones.circle.fill" : "headphones")
+                        Text(tts.isSpeaking ? "停止" : "听书").font(.caption2)
+                    }
+                    .foregroundStyle(tts.isSpeaking ? Color.accentColor : .primary)
                     .frame(maxWidth: .infinity)
                 }
 
@@ -234,6 +306,134 @@ struct NovelReaderView: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
         .background(.ultraThinMaterial, ignoresSafeAreaEdges: .bottom)
+    }
+
+    private func toggleTTS() {
+        if tts.isSpeaking {
+            tts.stop()
+        } else {
+            let textToRead = chapterText
+            guard !textToRead.isEmpty else { return }
+            tts.speak(text: textToRead) {
+                if currentChapterIndex + 1 < item.chapters.count {
+                    goToChapter(currentChapterIndex + 1)
+                }
+            }
+        }
+    }
+
+    private var noteSheet: some View {
+        NavigationStack {
+            Form {
+                Section("出处") {
+                    Text("\(item.title) · \(currentChapter?.title ?? "第 \(currentChapterIndex + 1) 章")")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Section("摘录与学习笔记") {
+                    TextEditor(text: $draftNoteText)
+                        .frame(minHeight: 140)
+                }
+            }
+            .navigationTitle("记笔记")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("取消") { showNoteSheet = false }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("保存") {
+                        store.addNote(
+                            StudyNote(
+                                bookID: item.id,
+                                bookTitle: item.title,
+                                locationLabel: currentChapter?.title ?? "第 \(currentChapterIndex + 1) 章",
+                                content: draftNoteText,
+                                tags: ["阅读笔记"]
+                            )
+                        )
+                        draftNoteText = ""
+                        showNoteSheet = false
+                        store.showToast("已保存到「学习 → 笔记」")
+                    }
+                    .disabled(draftNoteText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        }
+    }
+
+    private var inBookSearchSheet: some View {
+        let trimmed = searchKeyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        let matches: [(Chapter, String)] = {
+            guard !trimmed.isEmpty else { return [] }
+            var found: [(Chapter, String)] = []
+            for ch in item.chapters {
+                if found.count >= 40 { break }
+                if ch.title.localizedCaseInsensitiveContains(trimmed) {
+                    found.append((ch, ch.title))
+                    continue
+                }
+                if let url = store.localFileURL(for: item, relativePath: ch.url),
+                   let content = try? String(contentsOf: url, encoding: .utf8),
+                   let range = content.range(of: trimmed, options: .caseInsensitive) {
+                    let start = content.index(range.lowerBound, offsetBy: -20, limitedBy: content.startIndex) ?? content.startIndex
+                    let end = content.index(range.upperBound, offsetBy: 45, limitedBy: content.endIndex) ?? content.endIndex
+                    let snippet = String(content[start..<end]).replacingOccurrences(of: "\n", with: " ")
+                    found.append((ch, "...\(snippet)..."))
+                } else if ch.index == currentChapterIndex,
+                          let range = chapterText.range(of: trimmed, options: .caseInsensitive) {
+                    let start = chapterText.index(range.lowerBound, offsetBy: -20, limitedBy: chapterText.startIndex) ?? chapterText.startIndex
+                    let end = chapterText.index(range.upperBound, offsetBy: 45, limitedBy: chapterText.endIndex) ?? chapterText.endIndex
+                    let snippet = String(chapterText[start..<end]).replacingOccurrences(of: "\n", with: " ")
+                    found.append((ch, "...\(snippet)..."))
+                }
+            }
+            return found
+        }()
+
+        return NavigationStack {
+            VStack(spacing: 0) {
+                HStack {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    TextField("输入关键词检索全书章节与正文...", text: $searchKeyword)
+                }
+                .padding(10)
+                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
+                .padding()
+
+                if trimmed.isEmpty {
+                    ContentUnavailableView("书内全文检索", systemImage: "doc.text.magnifyingglass", description: Text("快速定位人物、术语或知识点所在的章节"))
+                } else if matches.isEmpty {
+                    ContentUnavailableView("未找到匹配内容", systemImage: "magnifyingglass")
+                } else {
+                    List(Array(matches.enumerated()), id: \.offset) { _, pair in
+                        Button {
+                            currentChapterIndex = pair.0.index
+                            showSearchSheet = false
+                            showHUD = false
+                        } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(pair.0.title)
+                                    .font(.subheadline.bold())
+                                    .foregroundStyle(.primary)
+                                Text(pair.1)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(2)
+                            }
+                        }
+                    }
+                    .listStyle(.plain)
+                }
+            }
+            .navigationTitle("书内查找")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("关闭") { showSearchSheet = false }
+                }
+            }
+        }
     }
 
     private var tocSheet: some View {

@@ -2,12 +2,16 @@ import Foundation
 import Observation
 
 struct InkVerseBackupPayload: Codable {
-    var version: Int = 1
+    var version: Int = 2
     var exportedAt: Date = Date()
     var items: [MediaItem]
     var rules: [RuleSource]
     var settings: ReaderSettings
     var opdsServers: [OPDSServer]
+    var notes: [StudyNote]?
+    var bookmarks: [BookmarkItem]?
+    var flashcards: [FlashcardItem]?
+    var studyStats: StudyStats?
 }
 
 @Observable
@@ -18,6 +22,10 @@ final class LibraryStore {
     var settings: ReaderSettings = ReaderSettings()
     var webDAVConfig: WebDAVConfig = WebDAVConfig()
     var opdsServers: [OPDSServer] = []
+    var notes: [StudyNote] = []
+    var bookmarks: [BookmarkItem] = []
+    var flashcards: [FlashcardItem] = []
+    var studyStats: StudyStats = StudyStats()
 
     var toastMessage: String?
 
@@ -54,6 +62,10 @@ final class LibraryStore {
     private var settingsFileURL: URL { dataDirectory.appendingPathComponent("settings.json") }
     private var webDAVFileURL: URL { dataDirectory.appendingPathComponent("webdav.json") }
     private var opdsFileURL: URL { dataDirectory.appendingPathComponent("opds.json") }
+    private var notesFileURL: URL { dataDirectory.appendingPathComponent("notes.json") }
+    private var bookmarksFileURL: URL { dataDirectory.appendingPathComponent("bookmarks.json") }
+    private var flashcardsFileURL: URL { dataDirectory.appendingPathComponent("flashcards.json") }
+    private var studyStatsFileURL: URL { dataDirectory.appendingPathComponent("study_stats.json") }
 
     init() {
         loadAll()
@@ -63,7 +75,6 @@ final class LibraryStore {
         items = loadJSON([MediaItem].self, from: libraryFileURL) ?? []
         if let savedRules = loadJSON([RuleSource].self, from: rulesFileURL) {
             rules = savedRules
-            // Ensure updated built-in Gutendex sources (with exploreURL & || fallback) are present
             var changed = false
             for sample in RuleSource.defaultSamples where sample.id.hasPrefix("builtin-gutendex") {
                 if let idx = rules.firstIndex(where: { $0.id == sample.id }) {
@@ -83,6 +94,10 @@ final class LibraryStore {
         }
         settings = loadJSON(ReaderSettings.self, from: settingsFileURL) ?? ReaderSettings()
         webDAVConfig = loadJSON(WebDAVConfig.self, from: webDAVFileURL) ?? WebDAVConfig()
+        notes = loadJSON([StudyNote].self, from: notesFileURL) ?? []
+        bookmarks = loadJSON([BookmarkItem].self, from: bookmarksFileURL) ?? []
+        flashcards = loadJSON([FlashcardItem].self, from: flashcardsFileURL) ?? []
+        studyStats = loadJSON(StudyStats.self, from: studyStatsFileURL) ?? StudyStats()
         if let savedOPDS = loadJSON([OPDSServer].self, from: opdsFileURL), !savedOPDS.isEmpty {
             opdsServers = savedOPDS
         } else {
@@ -224,6 +239,69 @@ final class LibraryStore {
         return str
     }
 
+    // MARK: - Study Notes, Bookmarks, Flashcards & Focus Stats
+
+    func addNote(_ note: StudyNote) {
+        notes.insert(note, at: 0)
+        saveNotes()
+    }
+
+    func deleteNote(id: String) {
+        notes.removeAll { $0.id == id }
+        saveNotes()
+    }
+
+    func isBookmarked(bookID: String, chapterIndex: Int, pageIndex: Int = 0) -> Bool {
+        bookmarks.contains {
+            $0.bookID == bookID && $0.chapterIndex == chapterIndex && $0.pageIndex == pageIndex
+        }
+    }
+
+    func toggleBookmark(bookID: String, chapterIndex: Int, pageIndex: Int = 0, title: String) {
+        if let idx = bookmarks.firstIndex(where: {
+            $0.bookID == bookID && $0.chapterIndex == chapterIndex && $0.pageIndex == pageIndex
+        }) {
+            bookmarks.remove(at: idx)
+            showToast("已取消书签")
+        } else {
+            bookmarks.insert(
+                BookmarkItem(bookID: bookID, chapterIndex: chapterIndex, pageIndex: pageIndex, title: title),
+                at: 0
+            )
+            showToast("已添加书签")
+        }
+        saveBookmarks()
+    }
+
+    func bookmarks(for bookID: String) -> [BookmarkItem] {
+        bookmarks.filter { $0.bookID == bookID }
+    }
+
+    func addFlashcard(_ card: FlashcardItem) {
+        flashcards.insert(card, at: 0)
+        saveFlashcards()
+    }
+
+    func toggleFlashcardMastered(id: String) {
+        guard let idx = flashcards.firstIndex(where: { $0.id == id }) else { return }
+        flashcards[idx].isMastered.toggle()
+        saveFlashcards()
+    }
+
+    func deleteFlashcard(id: String) {
+        flashcards.removeAll { $0.id == id }
+        saveFlashcards()
+    }
+
+    var todayFocusMinutes: Int {
+        studyStats.lastFocusDayKey == StudyStats.dayKey() ? studyStats.todayFocusMinutes : 0
+    }
+
+    func recordFocusSession(minutes: Int) {
+        studyStats.recordFocus(minutes: minutes)
+        saveStudyStats()
+    }
+
     // MARK: - Backup & Restore (for WebDAV / Local Export)
 
     func createBackupData() throws -> Data {
@@ -231,7 +309,11 @@ final class LibraryStore {
             items: items,
             rules: rules,
             settings: settings,
-            opdsServers: opdsServers
+            opdsServers: opdsServers,
+            notes: notes,
+            bookmarks: bookmarks,
+            flashcards: flashcards,
+            studyStats: studyStats
         )
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted]
@@ -244,7 +326,6 @@ final class LibraryStore {
         decoder.dateDecodingStrategy = .iso8601
         let payload = try decoder.decode(InkVerseBackupPayload.self, from: data)
 
-        // Merge items without losing existing local files
         for incoming in payload.items {
             if let idx = items.firstIndex(where: { $0.id == incoming.id }) {
                 items[idx].lastChapterIndex = incoming.lastChapterIndex
@@ -262,6 +343,28 @@ final class LibraryStore {
         settings = payload.settings
         for server in payload.opdsServers where !opdsServers.contains(where: { $0.feedURL == server.feedURL }) {
             opdsServers.append(server)
+        }
+        if let incomingNotes = payload.notes {
+            for n in incomingNotes where !notes.contains(where: { $0.id == n.id }) {
+                notes.append(n)
+            }
+            saveNotes()
+        }
+        if let incomingBookmarks = payload.bookmarks {
+            for b in incomingBookmarks where !bookmarks.contains(where: { $0.id == b.id }) {
+                bookmarks.append(b)
+            }
+            saveBookmarks()
+        }
+        if let incomingCards = payload.flashcards {
+            for c in incomingCards where !flashcards.contains(where: { $0.id == c.id }) {
+                flashcards.append(c)
+            }
+            saveFlashcards()
+        }
+        if let incomingStats = payload.studyStats {
+            studyStats.totalFocusMinutes = max(studyStats.totalFocusMinutes, incomingStats.totalFocusMinutes)
+            saveStudyStats()
         }
 
         saveLibrary()
@@ -312,6 +415,10 @@ final class LibraryStore {
     func saveSettings() { saveJSON(settings, to: settingsFileURL) }
     func saveWebDAVConfig() { saveJSON(webDAVConfig, to: webDAVFileURL) }
     func saveOPDSServers() { saveJSON(opdsServers, to: opdsFileURL) }
+    func saveNotes() { saveJSON(notes, to: notesFileURL) }
+    func saveBookmarks() { saveJSON(bookmarks, to: bookmarksFileURL) }
+    func saveFlashcards() { saveJSON(flashcards, to: flashcardsFileURL) }
+    func saveStudyStats() { saveJSON(studyStats, to: studyStatsFileURL) }
 
     private func saveJSON<T: Encodable>(_ value: T, to url: URL) {
         let encoder = JSONEncoder()

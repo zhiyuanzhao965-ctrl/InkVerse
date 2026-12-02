@@ -31,6 +31,8 @@ struct PDFReaderView: View {
     @State private var showHUD: Bool = false
     @State private var showOutline: Bool = false
     @State private var showSettings: Bool = false
+    @State private var showNoteSheet: Bool = false
+    @State private var draftNoteText: String = ""
     @State private var outlineEntries: [PDFOutlineEntry] = []
 
     /// Incrementing token forces PDFKitRepresentedView to jump to `currentPageIndex`
@@ -108,6 +110,46 @@ struct PDFReaderView: View {
             settingsSheet
                 .presentationDetents([.medium])
         }
+        .sheet(isPresented: $showNoteSheet) {
+            NavigationStack {
+                Form {
+                    Section("位置") {
+                        Text("\(item.title) · 第 \(currentPageIndex + 1) 页")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Section("学习笔记 / 批注") {
+                        TextEditor(text: $draftNoteText)
+                            .frame(minHeight: 140)
+                    }
+                }
+                .navigationTitle("记笔记")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("取消") { showNoteSheet = false }
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("保存") {
+                            store.addNote(
+                                StudyNote(
+                                    bookID: item.id,
+                                    bookTitle: item.title,
+                                    locationLabel: "第 \(currentPageIndex + 1) 页",
+                                    content: draftNoteText,
+                                    tags: ["PDF"]
+                                )
+                            )
+                            draftNoteText = ""
+                            showNoteSheet = false
+                            store.showToast("已保存到「学习 → 笔记」")
+                        }
+                        .disabled(draftNoteText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }
+            }
+            .presentationDetents([.medium])
+        }
     }
 
     private var topBar: some View {
@@ -126,6 +168,24 @@ struct PDFReaderView: View {
                     .foregroundStyle(.secondary)
             }
             Spacer()
+            Button {
+                store.toggleBookmark(
+                    bookID: item.id,
+                    chapterIndex: 0,
+                    pageIndex: currentPageIndex,
+                    title: "第 \(currentPageIndex + 1) 页"
+                )
+            } label: {
+                let marked = store.isBookmarked(bookID: item.id, chapterIndex: 0, pageIndex: currentPageIndex)
+                Image(systemName: marked ? "bookmark.fill" : "bookmark")
+                    .padding(6)
+            }
+            Button {
+                showNoteSheet = true
+            } label: {
+                Image(systemName: "square.and.pencil")
+                    .padding(6)
+            }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
