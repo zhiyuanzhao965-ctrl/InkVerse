@@ -9,7 +9,7 @@ struct MainTabView: View {
             TabView(selection: $selectedTab) {
                 BookshelfView()
                     .tabItem {
-                        Label("书架", systemImage: "books.vertical.fill")
+                        Label("书库", systemImage: "books.vertical.fill")
                     }
                     .tag(0)
 
@@ -21,7 +21,7 @@ struct MainTabView: View {
 
                 StudyView()
                     .tabItem {
-                        Label("学习", systemImage: "graduationcap.fill")
+                        Label("知识", systemImage: "graduationcap.fill")
                     }
                     .tag(2)
 

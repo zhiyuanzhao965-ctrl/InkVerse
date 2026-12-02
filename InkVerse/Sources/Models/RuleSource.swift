@@ -170,7 +170,7 @@ struct LegadoBookSource: Decodable {
         return RuleSource(
             name: name,
             group: bookSourceGroup ?? "Legado 导入",
-            mediaType: (bookSourceType == 2) ? .manga : .novel,
+            mediaType: .novel,
             baseURL: baseURL,
             enabled: enabled ?? true,
             headers: parsedHeaders,
@@ -216,7 +216,7 @@ extension RuleSource {
             mediaType: .novel,
             baseURL: "https://gutendex.com",
             enabled: true,
-            headers: ["User-Agent": "InkVerse/1.0"],
+            headers: ["User-Agent": "InkVerse/2.0"],
             searchURL: "https://gutendex.com/books/?languages=zh&search={{key}}",
             exploreURL: "https://gutendex.com/books/?languages=zh",
             searchRule: SearchRule(
@@ -245,7 +245,7 @@ extension RuleSource {
             mediaType: .novel,
             baseURL: "https://gutendex.com",
             enabled: true,
-            headers: ["User-Agent": "InkVerse/1.0"],
+            headers: ["User-Agent": "InkVerse/2.0"],
             searchURL: "https://gutendex.com/books/?search={{key}}",
             exploreURL: "https://gutendex.com/books/",
             searchRule: SearchRule(
@@ -269,7 +269,7 @@ extension RuleSource {
         ),
         RuleSource(
             id: "builtin-html-novel-template",
-            name: "通用 HTML 小说源模板 (可复制修改)",
+            name: "通用 HTML 书源模板 (可复制修改)",
             group: "规则模板",
             mediaType: .novel,
             baseURL: "https://example.com",
@@ -302,43 +302,6 @@ extension RuleSource {
             contentRule: ContentRule(
                 contentSelector: "#chapter-content@html",
                 replaceRegex: "请记住本书首发域名.*$"
-            )
-        ),
-        RuleSource(
-            id: "builtin-html-manga-template",
-            name: "通用 HTML 漫画源模板 (可复制修改)",
-            group: "规则模板",
-            mediaType: .manga,
-            baseURL: "https://example-manga.com",
-            enabled: false,
-            headers: [
-                "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15",
-                "Referer": "https://example-manga.com/"
-            ],
-            searchURL: "https://example-manga.com/search?q={{key}}",
-            searchRule: SearchRule(
-                listSelector: ".manga-card",
-                titleSelector: ".manga-title@text",
-                authorSelector: ".manga-author@text",
-                summarySelector: ".manga-desc@text",
-                coverSelector: "img@data-src",
-                bookURLSelector: "a@href"
-            ),
-            detailRule: DetailRule(
-                titleSelector: "h1@text",
-                authorSelector: ".author@text",
-                summarySelector: ".summary@text",
-                coverSelector: ".poster img@src",
-                tocURLSelector: nil
-            ),
-            tocRule: TOCRule(
-                listSelector: ".chapter-list a",
-                titleSelector: "@text",
-                chapterURLSelector: "@href",
-                reverseOrder: true
-            ),
-            contentRule: ContentRule(
-                contentSelector: ".reader-images img@src"
             )
         )
     ]

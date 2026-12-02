@@ -53,12 +53,12 @@ struct RuleManagerView: View {
                         HStack(spacing: 10) {
                             VStack(alignment: .leading, spacing: 3) {
                                 HStack(spacing: 6) {
-                                    Text(rule.mediaType.displayName)
+                                    Text("书源")
                                         .font(.caption2.bold())
                                         .foregroundStyle(.white)
                                         .padding(.horizontal, 6)
                                         .padding(.vertical, 2)
-                                        .background(rule.mediaType == .manga ? Color.orange : Color.indigo, in: Capsule())
+                                        .background(Color.indigo, in: Capsule())
 
                                     Text(rule.name)
                                         .font(.subheadline.weight(.semibold))

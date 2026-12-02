@@ -2,7 +2,7 @@ import Foundation
 import Observation
 
 struct InkVerseBackupPayload: Codable {
-    var version: Int = 2
+    var version: Int = 3
     var exportedAt: Date = Date()
     var items: [MediaItem]
     var rules: [RuleSource]
@@ -12,12 +12,14 @@ struct InkVerseBackupPayload: Codable {
     var bookmarks: [BookmarkItem]?
     var flashcards: [FlashcardItem]?
     var studyStats: StudyStats?
+    var categories: [BookCategory]?
 }
 
 @Observable
 @MainActor
 final class LibraryStore {
     var items: [MediaItem] = []
+    var categories: [BookCategory] = []
     var rules: [RuleSource] = []
     var settings: ReaderSettings = ReaderSettings()
     var webDAVConfig: WebDAVConfig = WebDAVConfig()
@@ -58,6 +60,7 @@ final class LibraryStore {
     }
 
     private var libraryFileURL: URL { dataDirectory.appendingPathComponent("library.json") }
+    private var categoriesFileURL: URL { dataDirectory.appendingPathComponent("categories.json") }
     private var rulesFileURL: URL { dataDirectory.appendingPathComponent("rules.json") }
     private var settingsFileURL: URL { dataDirectory.appendingPathComponent("settings.json") }
     private var webDAVFileURL: URL { dataDirectory.appendingPathComponent("webdav.json") }
@@ -73,8 +76,14 @@ final class LibraryStore {
 
     func loadAll() {
         items = loadJSON([MediaItem].self, from: libraryFileURL) ?? []
+        if let savedCats = loadJSON([BookCategory].self, from: categoriesFileURL) {
+            categories = savedCats
+        } else {
+            categories = BookCategory.defaultCategories
+            saveCategories()
+        }
         if let savedRules = loadJSON([RuleSource].self, from: rulesFileURL) {
-            rules = savedRules
+            rules = savedRules.filter { $0.id != "builtin-html-manga-template" }
             var changed = false
             for sample in RuleSource.defaultSamples where sample.id.hasPrefix("builtin-gutendex") {
                 if let idx = rules.firstIndex(where: { $0.id == sample.id }) {
@@ -239,6 +248,53 @@ final class LibraryStore {
         return str
     }
 
+    // MARK: - Custom Categories Management
+
+    func category(for id: String?) -> BookCategory? {
+        guard let id else { return nil }
+        return categories.first { $0.id == id }
+    }
+
+    func addCategory(_ category: BookCategory) {
+        categories.append(category)
+        saveCategories()
+    }
+
+    func updateCategory(_ category: BookCategory) {
+        guard let idx = categories.firstIndex(where: { $0.id == category.id }) else { return }
+        categories[idx] = category
+        saveCategories()
+    }
+
+    func deleteCategory(id: String) {
+        categories.removeAll { $0.id == id }
+        for i in items.indices where items[i].categoryID == id {
+            items[i].categoryID = nil
+        }
+        saveCategories()
+        saveLibrary()
+    }
+
+    func assignCategory(itemID: String, categoryID: String?) {
+        guard let idx = items.firstIndex(where: { $0.id == itemID }) else { return }
+        items[idx].categoryID = categoryID
+        saveLibrary()
+        if let cat = category(for: categoryID) {
+            showToast("已归入「\(cat.name)」")
+        } else {
+            showToast("已移出分类")
+        }
+    }
+
+    func updateItemMetadata(itemID: String, title: String, author: String, summary: String, categoryID: String?) {
+        guard let idx = items.firstIndex(where: { $0.id == itemID }) else { return }
+        items[idx].title = title
+        items[idx].author = author
+        items[idx].summary = summary
+        items[idx].categoryID = categoryID
+        saveLibrary()
+    }
+
     // MARK: - Study Notes, Bookmarks, Flashcards & Focus Stats
 
     func addNote(_ note: StudyNote) {
@@ -246,9 +302,19 @@ final class LibraryStore {
         saveNotes()
     }
 
+    func updateNote(_ note: StudyNote) {
+        guard let idx = notes.firstIndex(where: { $0.id == note.id }) else { return }
+        notes[idx] = note
+        saveNotes()
+    }
+
     func deleteNote(id: String) {
         notes.removeAll { $0.id == id }
         saveNotes()
+    }
+
+    func notes(for bookID: String) -> [StudyNote] {
+        notes.filter { $0.bookID == bookID }
     }
 
     func isBookmarked(bookID: String, chapterIndex: Int, pageIndex: Int = 0) -> Bool {
@@ -313,7 +379,8 @@ final class LibraryStore {
             notes: notes,
             bookmarks: bookmarks,
             flashcards: flashcards,
-            studyStats: studyStats
+            studyStats: studyStats,
+            categories: categories
         )
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted]
@@ -326,6 +393,12 @@ final class LibraryStore {
         decoder.dateDecodingStrategy = .iso8601
         let payload = try decoder.decode(InkVerseBackupPayload.self, from: data)
 
+        if let incomingCats = payload.categories {
+            for cat in incomingCats where !categories.contains(where: { $0.id == cat.id }) {
+                categories.append(cat)
+            }
+            saveCategories()
+        }
         for incoming in payload.items {
             if let idx = items.firstIndex(where: { $0.id == incoming.id }) {
                 items[idx].lastChapterIndex = incoming.lastChapterIndex
@@ -333,6 +406,7 @@ final class LibraryStore {
                 items[idx].lastScrollProgress = incoming.lastScrollProgress
                 items[idx].lastReadAt = incoming.lastReadAt
                 items[idx].isFavorite = incoming.isFavorite
+                items[idx].categoryID = incoming.categoryID
             } else if incoming.origin == .customRule || incoming.origin == .opds {
                 items.append(incoming)
             }
@@ -411,6 +485,7 @@ final class LibraryStore {
     // MARK: - Persistence Helpers
 
     func saveLibrary() { saveJSON(items, to: libraryFileURL) }
+    func saveCategories() { saveJSON(categories, to: categoriesFileURL) }
     func saveRules() { saveJSON(rules, to: rulesFileURL) }
     func saveSettings() { saveJSON(settings, to: settingsFileURL) }
     func saveWebDAVConfig() { saveJSON(webDAVConfig, to: webDAVFileURL) }

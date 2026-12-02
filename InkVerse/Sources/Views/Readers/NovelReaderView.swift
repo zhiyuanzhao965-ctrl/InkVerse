@@ -13,8 +13,10 @@ struct NovelReaderView: View {
 
     @State private var showHUD: Bool = false
     @State private var showTOC: Bool = false
+    @State private var tocTab: Int = 0
     @State private var showSettings: Bool = false
     @State private var showNoteSheet: Bool = false
+    @State private var showLookupSheet: Bool = false
     @State private var draftNoteText: String = ""
     @State private var showSearchSheet: Bool = false
     @State private var searchKeyword: String = ""
@@ -83,9 +85,9 @@ struct NovelReaderView: View {
                                     .foregroundStyle(theme.textColor)
                                     .lineSpacing(store.settings.lineSpacing)
                                     .fixedSize(horizontal: false, vertical: true)
+                                    .textSelection(.enabled)
                             }
 
-                            // Bottom chapter navigation buttons
                             HStack(spacing: 16) {
                                 Button {
                                     goToChapter(currentChapterIndex - 1)
@@ -122,7 +124,6 @@ struct NovelReaderView: View {
                 }
             }
 
-            // Top & Bottom HUD Overlay
             if showHUD {
                 VStack {
                     topBar
@@ -148,6 +149,13 @@ struct NovelReaderView: View {
             noteSheet
                 .presentationDetents([.medium])
         }
+        .sheet(isPresented: $showLookupSheet) {
+            QuickLookupSheet(
+                sourceBookID: item.id,
+                sourceBookTitle: item.title,
+                sourceLocation: currentChapter?.title ?? "第 \(currentChapterIndex + 1) 章"
+            )
+        }
         .sheet(isPresented: $showSearchSheet) {
             inBookSearchSheet
         }
@@ -157,7 +165,7 @@ struct NovelReaderView: View {
     }
 
     private var topBar: some View {
-        HStack {
+        HStack(spacing: 4) {
             Button {
                 tts.stop()
                 dismiss()
@@ -185,6 +193,12 @@ struct NovelReaderView: View {
                     .padding(6)
             }
             Button {
+                showLookupSheet = true
+            } label: {
+                Image(systemName: "text.book.closed")
+                    .padding(6)
+            }
+            Button {
                 store.toggleBookmark(
                     bookID: item.id,
                     chapterIndex: currentChapterIndex,
@@ -202,7 +216,7 @@ struct NovelReaderView: View {
                     .padding(6)
             }
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 10)
         .padding(.vertical, 8)
         .background(.ultraThinMaterial, ignoresSafeAreaEdges: .top)
     }
@@ -438,25 +452,60 @@ struct NovelReaderView: View {
 
     private var tocSheet: some View {
         NavigationStack {
-            List(item.chapters) { chapter in
-                Button {
-                    currentChapterIndex = chapter.index
-                    showTOC = false
-                    showHUD = false
-                } label: {
-                    HStack {
-                        Text(chapter.title)
-                            .foregroundStyle(chapter.index == currentChapterIndex ? Color.accentColor : .primary)
-                            .lineLimit(1)
-                        Spacer()
-                        if chapter.index == currentChapterIndex {
-                            Image(systemName: "checkmark")
-                                .foregroundStyle(Color.accentColor)
+            VStack(spacing: 0) {
+                Picker("面板", selection: $tocTab) {
+                    Text("目录 (\(item.chapters.count))").tag(0)
+                    Text("书签 (\(store.bookmarks(for: item.id).count))").tag(1)
+                }
+                .pickerStyle(.segmented)
+                .padding()
+
+                if tocTab == 0 {
+                    List(item.chapters) { chapter in
+                        Button {
+                            currentChapterIndex = chapter.index
+                            showTOC = false
+                            showHUD = false
+                        } label: {
+                            HStack {
+                                Text(chapter.title)
+                                    .foregroundStyle(chapter.index == currentChapterIndex ? Color.accentColor : .primary)
+                                    .lineLimit(1)
+                                Spacer()
+                                if chapter.index == currentChapterIndex {
+                                    Image(systemName: "checkmark")
+                                        .foregroundStyle(Color.accentColor)
+                                }
+                            }
                         }
+                    }
+                    .listStyle(.plain)
+                } else {
+                    let bms = store.bookmarks(for: item.id)
+                    if bms.isEmpty {
+                        ContentUnavailableView("暂无书签", systemImage: "bookmark")
+                    } else {
+                        List(bms) { bm in
+                            Button {
+                                currentChapterIndex = bm.chapterIndex
+                                showTOC = false
+                                showHUD = false
+                            } label: {
+                                HStack {
+                                    Image(systemName: "bookmark.fill").foregroundStyle(Color.accentColor)
+                                    Text(bm.title).foregroundStyle(.primary)
+                                    Spacer()
+                                    Text(bm.createdAt, style: .date)
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        .listStyle(.plain)
                     }
                 }
             }
-            .navigationTitle("目录 (\(item.chapters.count) 章)")
+            .navigationTitle(item.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -517,6 +566,17 @@ struct NovelReaderView: View {
                     }
                     Toggle("使用衬线体 (宋体风格)", isOn: $bindableStore.settings.useSerifFont)
                         .onChange(of: store.settings.useSerifFont) { _, _ in store.saveSettings() }
+                }
+
+                Section("语音听书") {
+                    HStack {
+                        Text(String(format: "语速 %.1fx", store.settings.ttsRate / 0.5))
+                        Slider(value: $bindableStore.settings.ttsRate, in: 0.35...0.72, step: 0.03)
+                            .onChange(of: store.settings.ttsRate) { _, newVal in
+                                tts.rate = Float(newVal)
+                                store.saveSettings()
+                            }
+                    }
                 }
             }
             .navigationTitle("阅读设置")

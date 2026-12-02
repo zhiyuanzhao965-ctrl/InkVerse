@@ -5,11 +5,12 @@ import UIKit
 struct StudyView: View {
     @Environment(LibraryStore.self) private var store
 
-    @State private var selectedSection: StudySection = .lookup
+    @State private var selectedSection: StudySection = .overview
     @State private var showAddNote = false
     @State private var showAddCard = false
 
     enum StudySection: String, CaseIterable, Identifiable {
+        case overview = "总览"
         case lookup = "速查"
         case notes = "笔记"
         case flashcards = "闪卡"
@@ -20,7 +21,7 @@ struct StudyView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                Picker("学习模块", selection: $selectedSection) {
+                Picker("知识模块", selection: $selectedSection) {
                     ForEach(StudySection.allCases) { sec in
                         Text(sec.rawValue).tag(sec)
                     }
@@ -30,6 +31,8 @@ struct StudyView: View {
                 .padding(.vertical, 8)
 
                 switch selectedSection {
+                case .overview:
+                    KnowledgeOverviewPanel(onJumpToSection: { selectedSection = $0 })
                 case .lookup:
                     QuickLookupPanel()
                 case .notes:
@@ -40,9 +43,16 @@ struct StudyView: View {
                     PomodoroFocusPanel()
                 }
             }
-            .navigationTitle("学习")
+            .navigationTitle("知识库")
             .toolbar {
                 if selectedSection == .notes {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("导出 MD") {
+                            exportAllNotesMarkdown()
+                        }
+                        .font(.caption)
+                        .disabled(store.notes.isEmpty)
+                    }
                     ToolbarItem(placement: .topBarTrailing) {
                         Button { showAddNote = true } label: {
                             Label("记笔记", systemImage: "square.and.pencil")
@@ -58,15 +68,318 @@ struct StudyView: View {
             }
         }
     }
+
+    private func exportAllNotesMarkdown() {
+        let md = store.notes.map { n in
+            var block = "## \(n.bookTitle)"
+            if !n.locationLabel.isEmpty { block += " · \(n.locationLabel)" }
+            block += "\n"
+            if !n.quote.isEmpty { block += "> \(n.quote)\n\n" }
+            block += "\(n.content)\n"
+            return block
+        }.joined(separator: "\n---\n\n")
+        UIPasteboard.general.string = md
+        store.showToast("已复制全部 \(store.notes.count) 条 Markdown 笔记")
+    }
 }
 
-// MARK: - 1. Quick Lookup (Wikipedia ZH/EN + English Dictionary)
+// MARK: - 0. Knowledge Base Overview + Global Search (Books + Notes + Flashcards)
+
+private struct KnowledgeOverviewPanel: View {
+    @Environment(LibraryStore.self) private var store
+    var onJumpToSection: (StudyView.StudySection) -> Void
+
+    @State private var globalQuery: String = ""
+    @State private var activeReaderItem: MediaItem?
+
+    private var trimmedQuery: String {
+        globalQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var matchedBooks: [MediaItem] {
+        guard !trimmedQuery.isEmpty else { return [] }
+        return store.items.filter {
+            $0.title.localizedCaseInsensitiveContains(trimmedQuery)
+                || $0.author.localizedCaseInsensitiveContains(trimmedQuery)
+                || $0.summary.localizedCaseInsensitiveContains(trimmedQuery)
+        }
+    }
+
+    private var matchedNotes: [StudyNote] {
+        guard !trimmedQuery.isEmpty else { return [] }
+        return store.notes.filter {
+            $0.bookTitle.localizedCaseInsensitiveContains(trimmedQuery)
+                || $0.content.localizedCaseInsensitiveContains(trimmedQuery)
+                || $0.quote.localizedCaseInsensitiveContains(trimmedQuery)
+                || $0.locationLabel.localizedCaseInsensitiveContains(trimmedQuery)
+        }
+    }
+
+    private var matchedCards: [FlashcardItem] {
+        guard !trimmedQuery.isEmpty else { return [] }
+        return store.flashcards.filter {
+            $0.front.localizedCaseInsensitiveContains(trimmedQuery)
+                || $0.back.localizedCaseInsensitiveContains(trimmedQuery)
+        }
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 16) {
+                // Global Knowledge Search Bar
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .foregroundStyle(.secondary)
+                    TextField("全局检索我的书籍、笔记、闪卡...", text: $globalQuery)
+                        .submitLabel(.search)
+                    if !globalQuery.isEmpty {
+                        Button {
+                            globalQuery = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .padding(11)
+                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+
+                if !trimmedQuery.isEmpty {
+                    globalSearchResults
+                } else {
+                    // Knowledge Stats Grid
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
+                        metricCard(title: "藏书 / 文档", value: "\(store.items.count)", icon: "books.vertical.fill", color: .indigo)
+                        metricCard(title: "自定义分类", value: "\(store.categories.count)", icon: "folder.fill", color: .blue)
+                        metricCard(title: "笔记与摘录", value: "\(store.notes.count)", icon: "note.text", color: .teal) {
+                            onJumpToSection(.notes)
+                        }
+                        metricCard(
+                            title: "复习闪卡",
+                            value: "\(store.flashcards.filter(\.isMastered).count)/\(store.flashcards.count)",
+                            icon: "rectangle.stack.fill",
+                            color: .orange
+                        ) {
+                            onJumpToSection(.flashcards)
+                        }
+                    }
+
+                    // Focus Summary Banner
+                    Button {
+                        onJumpToSection(.focus)
+                    } label: {
+                        HStack {
+                            Image(systemName: "timer")
+                                .font(.title2)
+                                .foregroundStyle(.white)
+                                .frame(width: 44, height: 44)
+                                .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 10))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("今日专注 \(store.todayFocusMinutes) 分钟")
+                                    .font(.headline)
+                                    .foregroundStyle(.primary)
+                                Text("累计专注 \(store.studyStats.totalFocusMinutes) 分钟 · 点击开启番茄钟")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption)
+                                .foregroundStyle(.tertiary)
+                        }
+                        .padding(12)
+                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+                    }
+                    .buttonStyle(.plain)
+
+                    // Category Breakdown
+                    if !store.categories.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("知识分类概览")
+                                .font(.subheadline.bold())
+                                .foregroundStyle(.secondary)
+
+                            ForEach(store.categories) { cat in
+                                let count = store.items.filter { $0.categoryID == cat.id }.count
+                                HStack(spacing: 10) {
+                                    Image(systemName: cat.iconName)
+                                        .font(.caption)
+                                        .foregroundStyle(.white)
+                                        .frame(width: 28, height: 28)
+                                        .background(cat.swiftUIColor, in: RoundedRectangle(cornerRadius: 7))
+                                    Text(cat.name)
+                                        .font(.subheadline.weight(.medium))
+                                    Spacer()
+                                    Text("\(count) 本")
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
+                                .padding(.vertical, 4)
+                            }
+                        }
+                        .padding(14)
+                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+                    }
+
+                    // Recent Notes Preview
+                    if !store.notes.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack {
+                                Text("最近笔记")
+                                    .font(.subheadline.bold())
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Button("查看全部") { onJumpToSection(.notes) }
+                                    .font(.caption)
+                            }
+                            ForEach(store.notes.prefix(3)) { note in
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text("\(note.bookTitle) \(note.locationLabel.isEmpty ? "" : "· \(note.locationLabel)")")
+                                        .font(.caption.bold())
+                                        .foregroundStyle(Color.accentColor)
+                                    Text(note.content)
+                                        .font(.subheadline)
+                                        .lineLimit(2)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.vertical, 4)
+                            }
+                        }
+                        .padding(14)
+                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+                    }
+                }
+            }
+            .padding()
+        }
+        .fullScreenCover(item: $activeReaderItem) { item in
+            let latest = store.findItem(id: item.id) ?? item
+            if latest.origin == .localPDF {
+                PDFReaderView(item: latest)
+            } else {
+                NovelReaderView(item: latest)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var globalSearchResults: some View {
+        if matchedBooks.isEmpty && matchedNotes.isEmpty && matchedCards.isEmpty {
+            ContentUnavailableView(
+                "未找到「\(trimmedQuery)」",
+                systemImage: "magnifyingglass",
+                description: Text("可以切到「速查」标签页查询维基百科或英文词典。")
+            )
+            .padding(.top, 24)
+        } else {
+            VStack(alignment: .leading, spacing: 16) {
+                if !matchedBooks.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("匹配书籍 (\(matchedBooks.count))")
+                            .font(.caption.bold())
+                            .foregroundStyle(.secondary)
+                        ForEach(matchedBooks) { book in
+                            Button {
+                                activeReaderItem = book
+                            } label: {
+                                HStack {
+                                    Image(systemName: book.origin == .localPDF ? "doc.richtext.fill" : "book.closed.fill")
+                                        .foregroundStyle(Color.accentColor)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(book.title).font(.subheadline.bold()).foregroundStyle(.primary)
+                                        Text("\(book.author) · \(book.progressDescription)")
+                                            .font(.caption2).foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                }
+                                .padding(10)
+                                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+
+                if !matchedNotes.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("匹配笔记 (\(matchedNotes.count))")
+                            .font(.caption.bold())
+                            .foregroundStyle(.secondary)
+                        ForEach(matchedNotes) { note in
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("\(note.bookTitle) · \(note.locationLabel)")
+                                    .font(.caption.bold())
+                                    .foregroundStyle(Color.accentColor)
+                                Text(note.content)
+                                    .font(.subheadline)
+                                    .lineLimit(3)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(10)
+                            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
+                        }
+                    }
+                }
+
+                if !matchedCards.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("匹配闪卡 (\(matchedCards.count))")
+                            .font(.caption.bold())
+                            .foregroundStyle(.secondary)
+                        ForEach(matchedCards) { card in
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(card.front).font(.subheadline.bold())
+                                Text(card.back).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(10)
+                            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func metricCard(
+        title: String,
+        value: String,
+        icon: String,
+        color: Color,
+        action: (() -> Void)? = nil
+    ) -> some View {
+        Button {
+            action?()
+        } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Image(systemName: icon)
+                        .foregroundStyle(color)
+                    Spacer()
+                }
+                Text(value)
+                    .font(.title2.bold().monospacedDigit())
+                    .foregroundStyle(.primary)
+                Text(title)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+// MARK: - 1. Quick Lookup (Wikipedia ZH/EN + English Dictionary + History)
 
 private struct QuickLookupPanel: View {
     @Environment(LibraryStore.self) private var store
 
     @State private var mode: LookupMode = .wikiZH
     @State private var query: String = ""
+    @State private var recentQueries: [String] = []
     @State private var isLoading: Bool = false
     @State private var errorMsg: String?
     @State private var wikiResult: WikiSummaryResult?
@@ -102,6 +415,23 @@ private struct QuickLookupPanel: View {
                     .disabled(query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isLoading)
                 }
 
+                if !recentQueries.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(recentQueries, id: \.self) { term in
+                                Button(term) {
+                                    query = term
+                                    runLookup()
+                                }
+                                .font(.caption)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(Color(.tertiarySystemFill), in: Capsule())
+                            }
+                        }
+                    }
+                }
+
                 if isLoading {
                     ProgressView("正在查阅资料...")
                         .padding(.vertical, 32)
@@ -114,19 +444,10 @@ private struct QuickLookupPanel: View {
                     .padding(.top, 20)
                 } else if let wiki = wikiResult {
                     VStack(alignment: .leading, spacing: 10) {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(wiki.title)
-                                    .font(.title3.bold())
-                                if !wiki.subtitle.isEmpty {
-                                    Text(wiki.subtitle)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                            Spacer()
+                        Text(wiki.title).font(.title3.bold())
+                        if !wiki.subtitle.isEmpty {
+                            Text(wiki.subtitle).font(.caption).foregroundStyle(.secondary)
                         }
-
                         Text(wiki.extract)
                             .font(.body)
                             .lineSpacing(5)
@@ -152,11 +473,7 @@ private struct QuickLookupPanel: View {
 
                             Button {
                                 store.addFlashcard(
-                                    FlashcardItem(
-                                        front: wiki.title,
-                                        back: wiki.extract,
-                                        sourceBook: "百科速查"
-                                    )
+                                    FlashcardItem(front: wiki.title, back: wiki.extract, sourceBook: "百科速查")
                                 )
                                 store.showToast("已加入复习闪卡")
                             } label: {
@@ -171,12 +488,9 @@ private struct QuickLookupPanel: View {
                 } else if let dict = dictResult {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack(alignment: .firstTextBaseline) {
-                            Text(dict.word)
-                                .font(.title2.bold())
+                            Text(dict.word).font(.title2.bold())
                             if !dict.phonetic.isEmpty {
-                                Text(dict.phonetic)
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
+                                Text(dict.phonetic).font(.subheadline).foregroundStyle(.secondary)
                             }
                             Spacer()
                             Button {
@@ -237,9 +551,9 @@ private struct QuickLookupPanel: View {
                     .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
                 } else {
                     ContentUnavailableView(
-                        "学习资料一键速查",
+                        "知识资料一键速查",
                         systemImage: "text.magnifyingglass",
-                        description: Text("支持维基百科（中/英）概念速查与英文词典发音释义，查完可一键沉淀到笔记或闪卡。")
+                        description: Text("支持中/英维基百科概念摘要与英文词典发音释义，查完可一键沉淀到笔记或闪卡。")
                     )
                     .padding(.top, 24)
                 }
@@ -250,15 +564,19 @@ private struct QuickLookupPanel: View {
 
     private var placeholderText: String {
         switch mode {
-        case .wikiZH: return "输入中文概念/人物/术语（如 量子力学）"
-        case .wikiEN: return "Enter English topic (e.g. Swift)"
-        case .dictEN: return "输入英文单词（如 serendipity）"
+        case .wikiZH: return "输入中文概念/人物/术语（如 贝叶斯定理）"
+        case .wikiEN: return "Enter English topic (e.g. Transformer)"
+        case .dictEN: return "输入英文单词（如 ephemeral）"
         }
     }
 
     private func runLookup() {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return }
+        if !recentQueries.contains(q) {
+            recentQueries.insert(q, at: 0)
+            if recentQueries.count > 8 { recentQueries.removeLast() }
+        }
         isLoading = true
         errorMsg = nil
         wikiResult = nil
@@ -283,13 +601,14 @@ private struct QuickLookupPanel: View {
     }
 }
 
-// MARK: - 2. Reading & Study Notes
+// MARK: - 2. Reading & Study Notes (with Edit + Book Filter)
 
 private struct StudyNotesPanel: View {
     @Environment(LibraryStore.self) private var store
     @Binding var showAddNote: Bool
 
     @State private var searchText: String = ""
+    @State private var editingNote: StudyNote?
     @State private var draftBookTitle: String = ""
     @State private var draftQuote: String = ""
     @State private var draftContent: String = ""
@@ -317,45 +636,50 @@ private struct StudyNotesPanel: View {
 
             if filteredNotes.isEmpty {
                 ContentUnavailableView(
-                    store.notes.isEmpty ? "还没有学习笔记" : "无匹配笔记",
+                    store.notes.isEmpty ? "还没有知识笔记" : "无匹配笔记",
                     systemImage: "note.text",
-                    description: Text("阅读小说或 PDF 时点顶部「记笔记」，或在右上角随时新建摘录。")
+                    description: Text("阅读文档或 PDF 时点顶栏「记笔记」，或在右上角新建摘录，支持一键导出 Markdown。")
                 )
             } else {
                 List {
                     ForEach(filteredNotes) { note in
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack {
-                                Text(note.bookTitle)
-                                    .font(.caption.bold())
-                                    .foregroundStyle(Color.accentColor)
-                                if !note.locationLabel.isEmpty {
-                                    Text("· \(note.locationLabel)")
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
-                                }
-                                Spacer()
-                                Text(note.createdAt, style: .date)
-                                    .font(.caption2)
-                                    .foregroundStyle(.tertiary)
-                            }
-                            if !note.quote.isEmpty {
-                                Text("“\(note.quote)”")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .padding(.leading, 8)
-                                    .overlay(alignment: .leading) {
-                                        Rectangle()
-                                            .fill(Color.accentColor.opacity(0.6))
-                                            .frame(width: 2.5)
+                        Button {
+                            editingNote = note
+                        } label: {
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack {
+                                    Text(note.bookTitle)
+                                        .font(.caption.bold())
+                                        .foregroundStyle(Color.accentColor)
+                                    if !note.locationLabel.isEmpty {
+                                        Text("· \(note.locationLabel)")
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
                                     }
+                                    Spacer()
+                                    Text(note.createdAt, style: .date)
+                                        .font(.caption2)
+                                        .foregroundStyle(.tertiary)
+                                }
+                                if !note.quote.isEmpty {
+                                    Text("“\(note.quote)”")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .padding(.leading, 8)
+                                        .overlay(alignment: .leading) {
+                                            Rectangle()
+                                                .fill(Color.accentColor.opacity(0.6))
+                                                .frame(width: 2.5)
+                                        }
+                                }
+                                Text(note.content)
+                                    .font(.subheadline)
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(5)
                             }
-                            Text(note.content)
-                                .font(.subheadline)
-                                .textSelection(.enabled)
+                            .padding(.vertical, 4)
                         }
-                        .padding(.vertical, 4)
                         .contextMenu {
                             Button {
                                 UIPasteboard.general.string = "【\(note.bookTitle)】\(note.locationLabel)\n\(note.content)"
@@ -383,7 +707,7 @@ private struct StudyNotesPanel: View {
             NavigationStack {
                 Form {
                     Section("来源") {
-                        TextField("书名 / 主题 (如 高等数学 / 随手记)", text: $draftBookTitle)
+                        TextField("书名 / 主题 (如 机器学习 / 随手记)", text: $draftBookTitle)
                     }
                     Section("原文摘录（可选）") {
                         TextField("粘贴关键句或公式描述", text: $draftQuote)
@@ -416,6 +740,55 @@ private struct StudyNotesPanel: View {
                         }
                         .disabled(draftContent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
+                }
+            }
+        }
+        .sheet(item: $editingNote) { note in
+            EditNoteSheet(note: note) { updated in
+                store.updateNote(updated)
+                store.showToast("笔记已更新")
+            }
+        }
+    }
+}
+
+private struct EditNoteSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var note: StudyNote
+    var onSave: (StudyNote) -> Void
+
+    init(note: StudyNote, onSave: @escaping (StudyNote) -> Void) {
+        _note = State(initialValue: note)
+        self.onSave = onSave
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("来源与位置") {
+                    TextField("书名 / 主题", text: $note.bookTitle)
+                    TextField("章节 / 页码", text: $note.locationLabel)
+                }
+                Section("摘录") {
+                    TextField("原文摘录", text: $note.quote)
+                }
+                Section("笔记正文") {
+                    TextEditor(text: $note.content)
+                        .frame(minHeight: 160)
+                }
+            }
+            .navigationTitle("编辑笔记")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("保存") {
+                        onSave(note)
+                        dismiss()
+                    }
+                    .disabled(note.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
         }

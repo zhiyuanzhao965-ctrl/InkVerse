@@ -12,18 +12,16 @@ enum LocalImportError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .unsupportedFormat(let ext):
-            return "不支持的文件格式：.\(ext)（支持 PDF / EPUB / TXT / CBZ / ZIP / MD / HTML / RTF / DOCX / FB2 / 图片）"
+            return "不支持的文件格式：.\(ext)（支持 PDF / EPUB / TXT / MD / DOCX / HTML / RTF / FB2）"
         case .unreadableFile:
             return "无法读取该文件内容"
         case .emptyArchive:
-            return "文件中未找到可阅读的章节或图片"
+            return "文件中未找到可阅读的章节内容"
         }
     }
 }
 
 struct LocalFileImporter {
-    static let imageExtensions: Set<String> = ["jpg", "jpeg", "png", "webp", "gif", "heic", "bmp"]
-
     static func importFile(from sourceURL: URL, booksDirectory: URL) async throws -> MediaItem {
         try await Task.detached(priority: .userInitiated) {
             let needsSecurityScope = sourceURL.startAccessingSecurityScopedResource()
@@ -57,12 +55,7 @@ struct LocalFileImporter {
                     return try importFB2(from: sourceURL, fallbackTitle: baseTitle, folderName: folderName, destFolder: destFolder)
                 case "epub":
                     return try importEPUB(from: sourceURL, fallbackTitle: baseTitle, folderName: folderName, destFolder: destFolder)
-                case "cbz", "zip":
-                    return try importCBZ(from: sourceURL, title: baseTitle, folderName: folderName, destFolder: destFolder)
                 default:
-                    if imageExtensions.contains(ext) {
-                        return try importSingleImage(from: sourceURL, title: baseTitle, folderName: folderName, destFolder: destFolder)
-                    }
                     throw LocalImportError.unsupportedFormat(ext)
                 }
             } catch {
@@ -354,32 +347,6 @@ struct LocalFileImporter {
         )
     }
 
-    // MARK: - Single Image Import
-
-    private static func importSingleImage(
-        from sourceURL: URL,
-        title: String,
-        folderName: String,
-        destFolder: URL
-    ) throws -> MediaItem {
-        let ext = sourceURL.pathExtension.lowercased()
-        let fileName = "page_0.\(ext)"
-        let destImage = destFolder.appendingPathComponent(fileName)
-        try FileManager.default.copyItem(at: sourceURL, to: destImage)
-
-        let chapter = Chapter(title: "图片 (1P)", index: 0, url: "", localImagePaths: [fileName])
-        return MediaItem(
-            title: title,
-            author: "本地图片",
-            summary: "1 张图片",
-            mediaType: .manga,
-            origin: .localCBZ,
-            localCoverPath: fileName,
-            localFolderName: folderName,
-            chapters: [chapter]
-        )
-    }
-
     private static func decodeTextData(_ data: Data) -> String? {
         if let utf8 = String(data: data, encoding: .utf8) {
             return utf8
@@ -568,76 +535,6 @@ struct LocalFileImporter {
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
             .joined(separator: "\n\n")
-    }
-
-    // MARK: - CBZ / ZIP Manga Import (Natural Sort + Multi-Folder Chapters)
-
-    private static func importCBZ(
-        from sourceURL: URL,
-        title: String,
-        folderName: String,
-        destFolder: URL
-    ) throws -> MediaItem {
-        let imagesRoot = destFolder.appendingPathComponent("pages", isDirectory: true)
-        try FileManager.default.createDirectory(at: imagesRoot, withIntermediateDirectories: true)
-        try FileManager.default.unzipItem(at: sourceURL, to: imagesRoot)
-
-        var grouped: [String: [String]] = [:]
-        if let enumerator = FileManager.default.enumerator(
-            at: imagesRoot,
-            includingPropertiesForKeys: [.isRegularFileKey],
-            options: [.skipsHiddenFiles]
-        ) {
-            for case let fileURL as URL in enumerator {
-                let path = fileURL.path
-                if path.contains("__MACOSX") { continue }
-                let ext = fileURL.pathExtension.lowercased()
-                guard imageExtensions.contains(ext) else { continue }
-
-                let relativeToDest = fileURL.path.replacingOccurrences(of: destFolder.path + "/", with: "")
-                let parentName = fileURL.deletingLastPathComponent().lastPathComponent
-                let groupKey = (parentName == "pages") ? title : parentName
-                grouped[groupKey, default: []].append(relativeToDest)
-            }
-        }
-
-        let sortedGroupKeys = grouped.keys.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
-        var chapters: [Chapter] = []
-        var firstImageCover: String?
-
-        for (idx, groupKey) in sortedGroupKeys.enumerated() {
-            let sortedImages = (grouped[groupKey] ?? []).sorted {
-                $0.localizedStandardCompare($1) == .orderedAscending
-            }
-            guard !sortedImages.isEmpty else { continue }
-            if firstImageCover == nil {
-                firstImageCover = sortedImages.first
-            }
-            let chapterTitle = sortedGroupKeys.count == 1 ? "全一卷 (\(sortedImages.count)P)" : "\(groupKey) (\(sortedImages.count)P)"
-            chapters.append(
-                Chapter(
-                    title: chapterTitle,
-                    index: idx,
-                    url: "",
-                    localImagePaths: sortedImages
-                )
-            )
-        }
-
-        guard !chapters.isEmpty else {
-            throw LocalImportError.emptyArchive
-        }
-
-        return MediaItem(
-            title: title,
-            author: "本地漫画",
-            summary: "共 \(chapters.count) 话 · CBZ/ZIP 漫画包",
-            mediaType: .manga,
-            origin: .localCBZ,
-            localCoverPath: firstImageCover,
-            localFolderName: folderName,
-            chapters: chapters
-        )
     }
 
     private static func findFirstFile(withExtension ext: String, in directory: URL) -> URL? {

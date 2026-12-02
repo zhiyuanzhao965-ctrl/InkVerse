@@ -30,7 +30,7 @@ struct WebDAVEntry: Identifiable, Hashable {
 
     var isSupportedBook: Bool {
         let ext = (name as NSString).pathExtension.lowercased()
-        return ["pdf", "txt", "epub", "cbz", "zip", "md", "markdown", "html", "htm", "rtf", "docx", "fb2"].contains(ext)
+        return ["pdf", "txt", "epub", "md", "markdown", "html", "htm", "rtf", "docx", "fb2"].contains(ext)
     }
 }
 

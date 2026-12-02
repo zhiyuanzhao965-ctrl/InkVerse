@@ -16,6 +16,12 @@ struct PDFOutlineEntry: Identifiable {
     let level: Int
 }
 
+struct PDFSearchMatch: Identifiable {
+    let id = UUID()
+    let pageIndex: Int
+    let snippet: String
+}
+
 struct PDFReaderView: View {
     @Environment(LibraryStore.self) private var store
     @Environment(\.dismiss) private var dismiss
@@ -30,12 +36,17 @@ struct PDFReaderView: View {
 
     @State private var showHUD: Bool = false
     @State private var showOutline: Bool = false
+    @State private var outlineTab: Int = 0 // 0: 目录, 1: 书签, 2: 笔记
     @State private var showSettings: Bool = false
     @State private var showNoteSheet: Bool = false
+    @State private var showLookupSheet: Bool = false
+    @State private var showSearchSheet: Bool = false
     @State private var draftNoteText: String = ""
+    @State private var pdfSearchQuery: String = ""
+    @State private var pdfSearchResults: [PDFSearchMatch] = []
+    @State private var isSearchingPDF: Bool = false
     @State private var outlineEntries: [PDFOutlineEntry] = []
 
-    /// Incrementing token forces PDFKitRepresentedView to jump to `currentPageIndex`
     @State private var jumpTrigger: Int = 0
 
     init(item: MediaItem) {
@@ -104,11 +115,21 @@ struct PDFReaderView: View {
             store.updateProgress(itemID: item.id, chapterIndex: 0, pageIndex: newValue)
         }
         .sheet(isPresented: $showOutline) {
-            outlineSheet
+            outlineDrawerSheet
         }
         .sheet(isPresented: $showSettings) {
             settingsSheet
                 .presentationDetents([.medium])
+        }
+        .sheet(isPresented: $showLookupSheet) {
+            QuickLookupSheet(
+                sourceBookID: item.id,
+                sourceBookTitle: item.title,
+                sourceLocation: "第 \(currentPageIndex + 1) 页"
+            )
+        }
+        .sheet(isPresented: $showSearchSheet) {
+            pdfSearchSheet
         }
         .sheet(isPresented: $showNoteSheet) {
             NavigationStack {
@@ -142,7 +163,7 @@ struct PDFReaderView: View {
                             )
                             draftNoteText = ""
                             showNoteSheet = false
-                            store.showToast("已保存到「学习 → 笔记」")
+                            store.showToast("已保存到「知识 → 笔记」")
                         }
                         .disabled(draftNoteText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
@@ -153,7 +174,7 @@ struct PDFReaderView: View {
     }
 
     private var topBar: some View {
-        HStack {
+        HStack(spacing: 4) {
             Button { dismiss() } label: {
                 Image(systemName: "chevron.left")
                     .font(.title3.weight(.semibold))
@@ -168,6 +189,14 @@ struct PDFReaderView: View {
                     .foregroundStyle(.secondary)
             }
             Spacer()
+            Button { showSearchSheet = true } label: {
+                Image(systemName: "magnifyingglass")
+                    .padding(6)
+            }
+            Button { showLookupSheet = true } label: {
+                Image(systemName: "text.book.closed")
+                    .padding(6)
+            }
             Button {
                 store.toggleBookmark(
                     bookID: item.id,
@@ -180,14 +209,12 @@ struct PDFReaderView: View {
                 Image(systemName: marked ? "bookmark.fill" : "bookmark")
                     .padding(6)
             }
-            Button {
-                showNoteSheet = true
-            } label: {
+            Button { showNoteSheet = true } label: {
                 Image(systemName: "square.and.pencil")
                     .padding(6)
             }
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 10)
         .padding(.vertical, 8)
         .background(.ultraThinMaterial, ignoresSafeAreaEdges: .top)
     }
@@ -221,7 +248,7 @@ struct PDFReaderView: View {
                 Button { showOutline = true } label: {
                     VStack(spacing: 4) {
                         Image(systemName: "list.bullet")
-                        Text("目录").font(.caption2)
+                        Text("目录/笔记").font(.caption2)
                     }
                     .frame(maxWidth: .infinity)
                 }
@@ -268,42 +295,180 @@ struct PDFReaderView: View {
         .background(.ultraThinMaterial, ignoresSafeAreaEdges: .bottom)
     }
 
-    private var outlineSheet: some View {
+    private var outlineDrawerSheet: some View {
         NavigationStack {
-            Group {
-                if outlineEntries.isEmpty {
-                    ContentUnavailableView(
-                        "该 PDF 无内置目录",
-                        systemImage: "list.bullet",
-                        description: Text("可以使用底部滑块快速跳转任意页码。")
-                    )
-                } else {
-                    List(outlineEntries) { entry in
-                        Button {
-                            currentPageIndex = entry.pageIndex
-                            jumpTrigger += 1
-                            showOutline = false
-                            showHUD = false
-                        } label: {
-                            HStack {
-                                Text(entry.title)
-                                    .padding(.leading, CGFloat(min(entry.level, 4) * 14))
-                                    .foregroundStyle(.primary)
-                                Spacer()
-                                Text("P.\(entry.pageIndex + 1)")
-                                    .font(.caption.monospacedDigit())
-                                    .foregroundStyle(.secondary)
+            VStack(spacing: 0) {
+                Picker("面板", selection: $outlineTab) {
+                    Text("PDF 目录").tag(0)
+                    Text("书签 (\(store.bookmarks(for: item.id).count))").tag(1)
+                    Text("笔记 (\(store.notes(for: item.id).count))").tag(2)
+                }
+                .pickerStyle(.segmented)
+                .padding()
+
+                if outlineTab == 0 {
+                    if outlineEntries.isEmpty {
+                        ContentUnavailableView(
+                            "该 PDF 无内置目录",
+                            systemImage: "list.bullet",
+                            description: Text("可使用底部滑块或右上角全文搜索快速跳转。")
+                        )
+                    } else {
+                        List(outlineEntries) { entry in
+                            Button {
+                                currentPageIndex = entry.pageIndex
+                                jumpTrigger += 1
+                                showOutline = false
+                                showHUD = false
+                            } label: {
+                                HStack {
+                                    Text(entry.title)
+                                        .padding(.leading, CGFloat(min(entry.level, 4) * 14))
+                                        .foregroundStyle(.primary)
+                                    Spacer()
+                                    Text("P.\(entry.pageIndex + 1)")
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
                             }
                         }
+                        .listStyle(.plain)
+                    }
+                } else if outlineTab == 1 {
+                    let bms = store.bookmarks(for: item.id)
+                    if bms.isEmpty {
+                        ContentUnavailableView("暂无书签", systemImage: "bookmark")
+                    } else {
+                        List(bms) { bm in
+                            Button {
+                                currentPageIndex = bm.pageIndex
+                                jumpTrigger += 1
+                                showOutline = false
+                                showHUD = false
+                            } label: {
+                                HStack {
+                                    Image(systemName: "bookmark.fill").foregroundStyle(Color.accentColor)
+                                    Text(bm.title).foregroundStyle(.primary)
+                                    Spacer()
+                                    Text(bm.createdAt, style: .date)
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        .listStyle(.plain)
+                    }
+                } else {
+                    let bookNotes = store.notes(for: item.id)
+                    if bookNotes.isEmpty {
+                        ContentUnavailableView("本书暂无笔记", systemImage: "note.text")
+                    } else {
+                        List(bookNotes) { note in
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(note.locationLabel)
+                                    .font(.caption.bold())
+                                    .foregroundStyle(Color.accentColor)
+                                Text(note.content)
+                                    .font(.subheadline)
+                                    .textSelection(.enabled)
+                            }
+                            .padding(.vertical, 2)
+                        }
+                        .listStyle(.plain)
                     }
                 }
             }
-            .navigationTitle("PDF 目录")
+            .navigationTitle(item.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("关闭") { showOutline = false }
                 }
+            }
+        }
+    }
+
+    private var pdfSearchSheet: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                HStack(spacing: 8) {
+                    TextField("搜索 PDF 全文关键词...", text: $pdfSearchQuery)
+                        .textFieldStyle(.roundedBorder)
+                        .submitLabel(.search)
+                        .onSubmit { runPDFSearch() }
+                    Button("搜索") { runPDFSearch() }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(pdfSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isSearchingPDF)
+                }
+                .padding()
+
+                if isSearchingPDF {
+                    ProgressView("正在全文检索 PDF...")
+                        .padding(.top, 40)
+                    Spacer()
+                } else if pdfSearchResults.isEmpty {
+                    ContentUnavailableView(
+                        pdfSearchQuery.isEmpty ? "PDF 全文检索" : "未找到匹配文本",
+                        systemImage: "doc.text.magnifyingglass",
+                        description: Text(pdfSearchQuery.isEmpty ? "支持快速定位专业术语、公式名或关键句所在页码。" : "注意：纯扫描图片型 PDF 需先 OCR 才可检索文字。")
+                    )
+                } else {
+                    List(pdfSearchResults) { match in
+                        Button {
+                            currentPageIndex = match.pageIndex
+                            jumpTrigger += 1
+                            showSearchSheet = false
+                            showHUD = false
+                        } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("第 \(match.pageIndex + 1) 页")
+                                    .font(.caption.bold())
+                                    .foregroundStyle(Color.accentColor)
+                                Text(match.snippet)
+                                    .font(.subheadline)
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(2)
+                            }
+                        }
+                    }
+                    .listStyle(.plain)
+                }
+            }
+            .navigationTitle("PDF 内查找")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("关闭") { showSearchSheet = false }
+                }
+            }
+        }
+    }
+
+    private func runPDFSearch() {
+        let q = pdfSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty, let doc = document else { return }
+        isSearchingPDF = true
+        pdfSearchResults = []
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            let selections = doc.findString(q, withOptions: .caseInsensitive)
+            var matches: [PDFSearchMatch] = []
+            for sel in selections.prefix(80) {
+                guard let page = sel.pages.first else { continue }
+                let idx = doc.index(for: page)
+                guard idx != NSNotFound else { continue }
+                let pageText = page.string ?? ""
+                var snippet = sel.string ?? q
+                if let r = pageText.range(of: q, options: .caseInsensitive) {
+                    let start = pageText.index(r.lowerBound, offsetBy: -22, limitedBy: pageText.startIndex) ?? pageText.startIndex
+                    let end = pageText.index(r.upperBound, offsetBy: 45, limitedBy: pageText.endIndex) ?? pageText.endIndex
+                    snippet = "...\(String(pageText[start..<end]).replacingOccurrences(of: "\n", with: " "))..."
+                }
+                matches.append(PDFSearchMatch(pageIndex: idx, snippet: snippet))
+            }
+            DispatchQueue.main.async {
+                pdfSearchResults = matches
+                isSearchingPDF = false
             }
         }
     }

@@ -40,33 +40,45 @@ enum NovelTheme: String, Codable, CaseIterable, Identifiable {
     }
 }
 
-enum MangaReadingMode: String, Codable, CaseIterable, Identifiable {
-    case verticalWebtoon
-    case leftToRight
-    case rightToLeft
-
-    var id: String { rawValue }
-
-    var displayName: String {
-        switch self {
-        case .verticalWebtoon: return "条漫竖滑"
-        case .leftToRight: return "左到右翻页"
-        case .rightToLeft: return "右到左 (日漫)"
-        }
-    }
-}
-
 struct ReaderSettings: Codable, Equatable {
-    // Novel
     var fontSize: Double = 19
     var lineSpacing: Double = 10
     var paragraphSpacing: Double = 14
     var horizontalPadding: Double = 20
     var novelTheme: NovelTheme = .warmSepia
     var useSerifFont: Bool = false
+    var ttsRate: Double = 0.52
 
-    // Manga
-    var mangaMode: MangaReadingMode = .verticalWebtoon
-    var mangaBackgroundDark: Bool = true
-    var showPageIndicator: Bool = true
+    init(
+        fontSize: Double = 19,
+        lineSpacing: Double = 10,
+        paragraphSpacing: Double = 14,
+        horizontalPadding: Double = 20,
+        novelTheme: NovelTheme = .warmSepia,
+        useSerifFont: Bool = false,
+        ttsRate: Double = 0.52
+    ) {
+        self.fontSize = fontSize
+        self.lineSpacing = lineSpacing
+        self.paragraphSpacing = paragraphSpacing
+        self.horizontalPadding = horizontalPadding
+        self.novelTheme = novelTheme
+        self.useSerifFont = useSerifFont
+        self.ttsRate = ttsRate
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case fontSize, lineSpacing, paragraphSpacing, horizontalPadding, novelTheme, useSerifFont, ttsRate
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        fontSize = (try? c.decode(Double.self, forKey: .fontSize)) ?? 19
+        lineSpacing = (try? c.decode(Double.self, forKey: .lineSpacing)) ?? 10
+        paragraphSpacing = (try? c.decode(Double.self, forKey: .paragraphSpacing)) ?? 14
+        horizontalPadding = (try? c.decode(Double.self, forKey: .horizontalPadding)) ?? 20
+        novelTheme = (try? c.decode(NovelTheme.self, forKey: .novelTheme)) ?? .warmSepia
+        useSerifFont = (try? c.decode(Bool.self, forKey: .useSerifFont)) ?? false
+        ttsRate = (try? c.decode(Double.self, forKey: .ttsRate)) ?? 0.52
+    }
 }

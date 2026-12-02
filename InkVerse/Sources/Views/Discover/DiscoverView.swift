@@ -4,8 +4,7 @@ struct DiscoverView: View {
     @Environment(LibraryStore.self) private var store
 
     @State private var query: String = ""
-    @State private var selectedType: MediaType = .novel
-    @State private var selectedRuleID: String? = nil // nil = all enabled of selectedType
+    @State private var selectedRuleID: String? = nil
     @State private var results: [SearchResultItem] = []
     @State private var isSearching: Bool = false
     @State private var errorMessage: String?
@@ -15,61 +14,46 @@ struct DiscoverView: View {
     @State private var activeReaderItem: MediaItem?
 
     private var enabledRules: [RuleSource] {
-        store.rules.filter { $0.enabled && $0.mediaType == selectedType }
+        store.rules.filter(\.enabled)
     }
 
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                VStack(spacing: 10) {
-                    Picker("内容类型", selection: $selectedType) {
-                        ForEach(MediaType.allCases) { type in
-                            Text(type.displayName).tag(type)
+                HStack {
+                    Menu {
+                        Button("全部已启用书源 (\(enabledRules.count))") {
+                            selectedRuleID = nil
+                            loadExplore()
                         }
-                    }
-                    .pickerStyle(.segmented)
-                    .onChange(of: selectedType) { _, _ in
-                        selectedRuleID = nil
-                        results = []
-                        errorMessage = nil
-                        loadExplore()
-                    }
-
-                    HStack {
-                        Menu {
-                            Button("全部已启用\(selectedType.displayName)源 (\(enabledRules.count))") {
-                                selectedRuleID = nil
+                        Divider()
+                        ForEach(enabledRules) { rule in
+                            Button(rule.name) {
+                                selectedRuleID = rule.id
                                 loadExplore()
                             }
-                            Divider()
-                            ForEach(enabledRules) { rule in
-                                Button(rule.name) {
-                                    selectedRuleID = rule.id
-                                    loadExplore()
-                                }
-                            }
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "line.3.horizontal.decrease.circle")
-                                Text(currentRuleLabel)
-                                    .lineLimit(1)
-                            }
-                            .font(.caption)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(Color(.secondarySystemBackground), in: Capsule())
                         }
-                        Spacer()
-                        if isSearching {
-                            ProgressView()
-                                .controlSize(.small)
-                        } else {
-                            Button {
-                                query.isEmpty ? loadExplore() : performSearch()
-                            } label: {
-                                Image(systemName: "arrow.clockwise")
-                                    .font(.subheadline)
-                            }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "line.3.horizontal.decrease.circle")
+                            Text(currentRuleLabel)
+                                .lineLimit(1)
+                        }
+                        .font(.caption)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(Color(.secondarySystemBackground), in: Capsule())
+                    }
+                    Spacer()
+                    if isSearching {
+                        ProgressView()
+                            .controlSize(.small)
+                    } else {
+                        Button {
+                            query.isEmpty ? loadExplore() : performSearch()
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.subheadline)
                         }
                     }
                 }
@@ -78,9 +62,9 @@ struct DiscoverView: View {
 
                 if enabledRules.isEmpty {
                     ContentUnavailableView(
-                        "暂无已启用的\(selectedType.displayName)源",
+                        "暂无已启用的书源",
                         systemImage: "exclamationmark.triangle",
-                        description: Text("请前往「设置 → 书源 / 图源管理」导入或启用\(selectedType.displayName)规则。")
+                        description: Text("请前往「设置 → 书源管理」导入或启用书源规则。")
                     )
                 } else if let errorMessage, results.isEmpty {
                     ContentUnavailableView {
@@ -95,9 +79,9 @@ struct DiscoverView: View {
                     }
                 } else if results.isEmpty && !isSearching {
                     ContentUnavailableView(
-                        "聚合搜索\(selectedType.displayName)",
+                        "聚合发现与搜索",
                         systemImage: "magnifyingglass",
-                        description: Text("在上方输入关键词，将并发检索已启用的自定义\(selectedType.displayName)源。")
+                        description: Text("在上方输入书名或作者，将并发检索已启用的自定义书源。")
                     )
                 } else {
                     List(results) { item in
@@ -148,7 +132,7 @@ struct DiscoverView: View {
                 }
             }
             .navigationTitle("发现")
-            .searchable(text: $query, prompt: "搜索\(selectedType.displayName)名称或作者")
+            .searchable(text: $query, prompt: "搜索书名或作者")
             .onSubmit(of: .search) {
                 performSearch()
             }
@@ -172,9 +156,9 @@ struct DiscoverView: View {
                                 bookURL: item.bookURL ?? "",
                                 ruleSourceID: item.ruleSourceID ?? ""
                             )
-                            Button(inShelf ? "已在书架" : "加入书架") {
+                            Button(inShelf ? "已在书库" : "加入书库") {
                                 store.addOrUpdateItem(item)
-                                store.showToast("已加入书架：\(item.title)")
+                                store.showToast("已加入书库：\(item.title)")
                             }
                             .disabled(inShelf)
                         }
@@ -183,11 +167,7 @@ struct DiscoverView: View {
             }
             .fullScreenCover(item: $activeReaderItem) { item in
                 let latest = store.findItem(id: item.id) ?? item
-                if latest.mediaType == .novel {
-                    NovelReaderView(item: latest)
-                } else {
-                    MangaReaderView(item: latest)
-                }
+                NovelReaderView(item: latest)
             }
         }
     }
@@ -304,7 +284,7 @@ struct DiscoverView: View {
                     title: detail.title,
                     author: detail.author,
                     summary: detail.summary,
-                    mediaType: rule.mediaType,
+                    mediaType: .novel,
                     origin: .customRule,
                     coverURL: detail.coverURL,
                     ruleSourceID: rule.id,
