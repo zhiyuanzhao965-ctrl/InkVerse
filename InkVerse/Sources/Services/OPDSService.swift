@@ -43,14 +43,14 @@ actor OPDSService {
             throw OPDSError.parseError
         }
 
-        let feedTitle = (try? doc.select("feed > title").first()?.text()) ?? "OPDS 书库"
+        let feedTitle = (try? doc.select("title").first()?.text()) ?? "OPDS 书库"
         var nextURL: String?
         var searchTemplateURL: String?
 
         if let feedLinks = try? doc.select("feed > link").array() {
             for link in feedLinks {
                 let rel = (try? link.attr("rel")) ?? ""
-                let href = (try? link.attr("href")) ?? ""
+                let href = ((try? link.attr("href")) ?? "").replacingOccurrences(of: "&amp;", with: "&")
                 guard !href.isEmpty else { continue }
                 if rel == "next" {
                     nextURL = resolveURL(href, base: finalURL)
@@ -60,13 +60,13 @@ actor OPDSService {
             }
         }
 
-        let rawEntries = (try? doc.select("feed > entry").array()) ?? []
+        let rawEntries = (try? doc.select("entry").array()) ?? []
         var entries: [OPDSEntry] = []
 
         for entryEl in rawEntries {
             let id = (try? entryEl.select("id").first()?.text()) ?? UUID().uuidString
             let title = (try? entryEl.select("title").first()?.text()) ?? "未命名"
-            let author = (try? entryEl.select("author > name").first()?.text()) ?? ""
+            let author = (try? entryEl.select("author name").first()?.text()) ?? ""
             let summary = (try? entryEl.select("summary, content").first()?.text()) ?? ""
 
             var thumbnailURL: String?
@@ -75,18 +75,24 @@ actor OPDSService {
 
             let links = (try? entryEl.select("link").array()) ?? []
             for link in links {
-                let href = (try? link.attr("href")) ?? ""
+                let href = ((try? link.attr("href")) ?? "").replacingOccurrences(of: "&amp;", with: "&")
                 let rel = (try? link.attr("rel")) ?? ""
                 let type = (try? link.attr("type")) ?? ""
                 let linkTitle = try? link.attr("title")
                 guard !href.isEmpty else { continue }
                 let resolved = resolveURL(href, base: finalURL)
 
-                if rel.contains("image") || rel.contains("thumbnail") {
+                let isBookMime = type.contains("epub")
+                    || type.contains("pdf")
+                    || type.contains("cbz")
+                    || type.contains("zip")
+                    || type.contains("text/plain")
+
+                if rel.contains("image") || rel.contains("thumbnail") || type.hasPrefix("image/") {
                     if thumbnailURL == nil { thumbnailURL = resolved }
-                } else if rel.contains("acquisition") {
+                } else if rel.contains("acquisition") || rel == "enclosure" || isBookMime {
                     acquisitions.append(OPDSLink(href: resolved, rel: rel, type: type, title: linkTitle))
-                } else if rel == "subsection" || type.contains("application/atom+xml") {
+                } else if rel == "subsection" || type.contains("atom+xml") || rel.contains("opds-spec.org") {
                     if subsectionURL == nil { subsectionURL = resolved }
                 }
             }

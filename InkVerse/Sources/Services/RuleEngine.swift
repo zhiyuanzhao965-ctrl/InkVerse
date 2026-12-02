@@ -36,7 +36,13 @@ actor RuleEngine {
         self.session = URLSession(configuration: config)
     }
 
-    // MARK: - Search
+    // MARK: - Search & Explore
+
+    func explore(using rule: RuleSource) async throws -> [SearchResultItem] {
+        guard let exploreURL = rule.exploreURL, !exploreURL.isEmpty else { return [] }
+        let (data, finalURL) = try await fetchData(urlString: exploreURL, headers: rule.headers)
+        return try parseListResponse(data: data, finalURL: finalURL, rule: rule)
+    }
 
     func search(keyword: String, using rule: RuleSource) async throws -> [SearchResultItem] {
         let encodedKey = keyword.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? keyword
@@ -45,6 +51,10 @@ actor RuleEngine {
             .replacingOccurrences(of: "{{page}}", with: "1")
 
         let (data, finalURL) = try await fetchData(urlString: urlString, headers: rule.headers)
+        return try parseListResponse(data: data, finalURL: finalURL, rule: rule)
+    }
+
+    private func parseListResponse(data: Data, finalURL: String, rule: RuleSource) throws -> [SearchResultItem] {
         let sr = rule.searchRule
 
         // JSON mode if listSelector starts with "$."
@@ -114,8 +124,12 @@ actor RuleEngine {
         var coverURL = searchItem.coverURL
         var tocURL = searchItem.bookURL
 
-        // Special direct-text fallback (e.g. Gutendex plain text URL)
-        if rule.mediaType == .novel && (tocURL.hasSuffix(".txt") || tocURL.contains("text/plain")) {
+        // Special direct-text / direct-page fallback (e.g. Gutendex .txt / .txt.utf-8 / .html)
+        if rule.mediaType == .novel && (
+            tocURL.contains(".txt")
+                || tocURL.contains("text/plain")
+                || (rule.detailRule == nil && rule.baseURL.contains("gutendex"))
+        ) {
             let singleChapter = Chapter(title: "正文", index: 0, url: tocURL)
             return RuleBookDetail(
                 title: title,
@@ -353,31 +367,33 @@ actor RuleEngine {
     }
 
     private func extractHTMLValue(from root: Element, rule: String) -> String {
-        let (css, attr, regexPart) = splitSelectorRule(rule)
-        let target: Element?
-        if css.isEmpty {
-            target = root
-        } else {
-            target = try? root.select(css).first()
-        }
-        guard let el = target else { return "" }
+        let candidates = rule.components(separatedBy: "||").map { $0.trimmingCharacters(in: .whitespaces) }
+        for candidate in candidates where !candidate.isEmpty {
+            let (css, attr, regexPart) = splitSelectorRule(candidate)
+            let target: Element? = css.isEmpty ? root : (try? root.select(css).first())
+            guard let el = target else { continue }
 
-        var value: String
-        switch attr.lowercased() {
-        case "", "text":
-            value = (try? el.text()) ?? ""
-        case "html":
-            value = (try? el.html()) ?? ""
-        case "outerhtml":
-            value = (try? el.outerHtml()) ?? ""
-        default:
-            value = (try? el.attr(attr)) ?? ""
-        }
+            var value: String
+            switch attr.lowercased() {
+            case "", "text":
+                value = (try? el.text()) ?? ""
+            case "html":
+                value = (try? el.html()) ?? ""
+            case "outerhtml":
+                value = (try? el.outerHtml()) ?? ""
+            default:
+                value = (try? el.attr(attr)) ?? ""
+            }
 
-        if let regexPart {
-            value = applyInlineRegex(value, regexPart: regexPart)
+            if let regexPart {
+                value = applyInlineRegex(value, regexPart: regexPart)
+            }
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                return trimmed
+            }
         }
-        return value.trimmingCharacters(in: .whitespacesAndNewlines)
+        return ""
     }
 
     private func applyInlineRegex(_ input: String, regexPart: String) -> String {
@@ -405,7 +421,7 @@ actor RuleEngine {
     }
 
     private func extractJSONValue(from obj: Any, path: String) -> Any? {
-        var cleaned = path
+        var cleaned = path.trimmingCharacters(in: .whitespaces)
         if cleaned.hasPrefix("$.") {
             cleaned = String(cleaned.dropFirst(2))
         } else if cleaned.hasPrefix("$") {
@@ -432,9 +448,12 @@ actor RuleEngine {
     }
 
     private func extractJSONString(from obj: Any, path: String) -> String? {
-        guard let val = extractJSONValue(from: obj, path: path) else { return nil }
-        if let str = val as? String { return str }
-        if let num = val as? NSNumber { return num.stringValue }
+        let candidates = path.components(separatedBy: "||").map { $0.trimmingCharacters(in: .whitespaces) }
+        for candidate in candidates where !candidate.isEmpty {
+            guard let val = extractJSONValue(from: obj, path: candidate) else { continue }
+            if let str = val as? String, !str.isEmpty { return str }
+            if let num = val as? NSNumber { return num.stringValue }
+        }
         return nil
     }
 

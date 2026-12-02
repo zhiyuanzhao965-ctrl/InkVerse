@@ -17,6 +17,8 @@ struct RuleSource: Identifiable, Codable, Hashable {
 
     /// Search URL template, e.g. `https://example.com/search?q={{key}}`
     var searchURL: String
+    /// Optional explore / browse URL loaded automatically in Discover tab without typing a search query
+    var exploreURL: String?
     var searchRule: SearchRule
     var detailRule: DetailRule?
     var tocRule: TOCRule
@@ -31,6 +33,7 @@ struct RuleSource: Identifiable, Codable, Hashable {
         enabled: Bool = true,
         headers: [String: String] = [:],
         searchURL: String,
+        exploreURL: String? = nil,
         searchRule: SearchRule,
         detailRule: DetailRule? = nil,
         tocRule: TOCRule,
@@ -44,6 +47,7 @@ struct RuleSource: Identifiable, Codable, Hashable {
         self.enabled = enabled
         self.headers = headers
         self.searchURL = searchURL
+        self.exploreURL = exploreURL
         self.searchRule = searchRule
         self.detailRule = detailRule
         self.tocRule = tocRule
@@ -206,28 +210,58 @@ struct LegadoBookSource: Decodable {
 extension RuleSource {
     static let defaultSamples: [RuleSource] = [
         RuleSource(
-            id: "builtin-gutendex-novels",
-            name: "Gutendex 公版书库 (示例小说源)",
-            group: "内置示例",
+            id: "builtin-gutendex-zh",
+            name: "古登堡中文公版名著",
+            group: "内置公版书库",
             mediaType: .novel,
             baseURL: "https://gutendex.com",
             enabled: true,
             headers: ["User-Agent": "InkVerse/1.0"],
-            searchURL: "https://gutendex.com/books/?search={{key}}",
+            searchURL: "https://gutendex.com/books/?languages=zh&search={{key}}",
+            exploreURL: "https://gutendex.com/books/?languages=zh",
             searchRule: SearchRule(
                 listSelector: "$.results",
                 titleSelector: "$.title",
                 authorSelector: "$.authors.0.name",
                 summarySelector: "$.subjects.0",
                 coverSelector: "$.formats.image/jpeg",
-                bookURLSelector: "$.formats.text/plain; charset=us-ascii",
+                bookURLSelector: "$.formats.text/plain; charset=utf-8 || $.formats.text/plain; charset=us-ascii || $.formats.text/plain || $.formats.text/html",
                 bookURLTemplate: nil
             ),
             detailRule: nil,
             tocRule: TOCRule(
                 listSelector: "$.results",
                 titleSelector: "$.title",
-                chapterURLSelector: "$.formats.text/plain; charset=us-ascii"
+                chapterURLSelector: "$.formats.text/plain; charset=utf-8 || $.formats.text/plain; charset=us-ascii || $.formats.text/plain"
+            ),
+            contentRule: ContentRule(
+                contentSelector: "body@text"
+            )
+        ),
+        RuleSource(
+            id: "builtin-gutendex-novels",
+            name: "Gutendex 全球公版书库",
+            group: "内置公版书库",
+            mediaType: .novel,
+            baseURL: "https://gutendex.com",
+            enabled: true,
+            headers: ["User-Agent": "InkVerse/1.0"],
+            searchURL: "https://gutendex.com/books/?search={{key}}",
+            exploreURL: "https://gutendex.com/books/",
+            searchRule: SearchRule(
+                listSelector: "$.results",
+                titleSelector: "$.title",
+                authorSelector: "$.authors.0.name",
+                summarySelector: "$.subjects.0",
+                coverSelector: "$.formats.image/jpeg",
+                bookURLSelector: "$.formats.text/plain; charset=us-ascii || $.formats.text/plain; charset=utf-8 || $.formats.text/plain || $.formats.text/html",
+                bookURLTemplate: nil
+            ),
+            detailRule: nil,
+            tocRule: TOCRule(
+                listSelector: "$.results",
+                titleSelector: "$.title",
+                chapterURLSelector: "$.formats.text/plain; charset=us-ascii || $.formats.text/plain; charset=utf-8 || $.formats.text/plain"
             ),
             contentRule: ContentRule(
                 contentSelector: "body@text"

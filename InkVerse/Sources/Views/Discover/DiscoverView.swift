@@ -32,17 +32,20 @@ struct DiscoverView: View {
                         selectedRuleID = nil
                         results = []
                         errorMessage = nil
+                        loadExplore()
                     }
 
                     HStack {
                         Menu {
                             Button("全部已启用\(selectedType.displayName)源 (\(enabledRules.count))") {
                                 selectedRuleID = nil
+                                loadExplore()
                             }
                             Divider()
                             ForEach(enabledRules) { rule in
                                 Button(rule.name) {
                                     selectedRuleID = rule.id
+                                    loadExplore()
                                 }
                             }
                         } label: {
@@ -60,6 +63,13 @@ struct DiscoverView: View {
                         if isSearching {
                             ProgressView()
                                 .controlSize(.small)
+                        } else {
+                            Button {
+                                query.isEmpty ? loadExplore() : performSearch()
+                            } label: {
+                                Image(systemName: "arrow.clockwise")
+                                    .font(.subheadline)
+                            }
                         }
                     }
                 }
@@ -73,11 +83,16 @@ struct DiscoverView: View {
                         description: Text("请前往「设置 → 书源 / 图源管理」导入或启用\(selectedType.displayName)规则。")
                     )
                 } else if let errorMessage, results.isEmpty {
-                    ContentUnavailableView(
-                        "搜索失败",
-                        systemImage: "wifi.exclamationmark",
-                        description: Text(errorMessage)
-                    )
+                    ContentUnavailableView {
+                        Label("加载失败", systemImage: "wifi.exclamationmark")
+                    } description: {
+                        Text(errorMessage)
+                    } actions: {
+                        Button("重试") {
+                            query.isEmpty ? loadExplore() : performSearch()
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
                 } else if results.isEmpty && !isSearching {
                     ContentUnavailableView(
                         "聚合搜索\(selectedType.displayName)",
@@ -137,6 +152,11 @@ struct DiscoverView: View {
             .onSubmit(of: .search) {
                 performSearch()
             }
+            .onAppear {
+                if results.isEmpty && query.isEmpty {
+                    loadExplore()
+                }
+            }
             .sheet(item: $previewItem) { item in
                 NavigationStack {
                     MediaDetailView(item: item) { chapterIndex in
@@ -177,6 +197,52 @@ struct DiscoverView: View {
             return rule.name
         }
         return "全部启用源 (\(enabledRules.count))"
+    }
+
+    private func loadExplore() {
+        let targetRules: [RuleSource]
+        if let id = selectedRuleID, let single = enabledRules.first(where: { $0.id == id }) {
+            targetRules = [single]
+        } else {
+            targetRules = enabledRules
+        }
+        let explorable = targetRules.filter { ($0.exploreURL?.isEmpty == false) }
+        guard !explorable.isEmpty else { return }
+
+        isSearching = true
+        errorMessage = nil
+
+        Task {
+            var aggregated: [SearchResultItem] = []
+            var firstErr: String?
+
+            await withTaskGroup(of: Result<[SearchResultItem], Error>.self) { group in
+                for rule in explorable {
+                    group.addTask {
+                        do {
+                            let list = try await RuleEngine.shared.explore(using: rule)
+                            return .success(list)
+                        } catch {
+                            return .failure(error)
+                        }
+                    }
+                }
+                for await outcome in group {
+                    switch outcome {
+                    case .success(let items):
+                        aggregated.append(contentsOf: items)
+                    case .failure(let err):
+                        if firstErr == nil { firstErr = err.localizedDescription }
+                    }
+                }
+            }
+
+            isSearching = false
+            results = aggregated
+            if aggregated.isEmpty, let firstErr {
+                errorMessage = firstErr
+            }
+        }
     }
 
     private func performSearch() {

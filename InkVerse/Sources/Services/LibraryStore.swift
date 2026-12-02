@@ -63,13 +63,41 @@ final class LibraryStore {
         items = loadJSON([MediaItem].self, from: libraryFileURL) ?? []
         if let savedRules = loadJSON([RuleSource].self, from: rulesFileURL) {
             rules = savedRules
+            // Ensure updated built-in Gutendex sources (with exploreURL & || fallback) are present
+            var changed = false
+            for sample in RuleSource.defaultSamples where sample.id.hasPrefix("builtin-gutendex") {
+                if let idx = rules.firstIndex(where: { $0.id == sample.id }) {
+                    if rules[idx].exploreURL == nil {
+                        rules[idx] = sample
+                        changed = true
+                    }
+                } else {
+                    rules.insert(sample, at: 0)
+                    changed = true
+                }
+            }
+            if changed { saveRules() }
         } else {
             rules = RuleSource.defaultSamples
             saveRules()
         }
         settings = loadJSON(ReaderSettings.self, from: settingsFileURL) ?? ReaderSettings()
         webDAVConfig = loadJSON(WebDAVConfig.self, from: webDAVFileURL) ?? WebDAVConfig()
-        opdsServers = loadJSON([OPDSServer].self, from: opdsFileURL) ?? []
+        if let savedOPDS = loadJSON([OPDSServer].self, from: opdsFileURL), !savedOPDS.isEmpty {
+            opdsServers = savedOPDS
+        } else {
+            opdsServers = [
+                OPDSServer(
+                    name: "古登堡计划 · 中文公版书",
+                    feedURL: "https://www.gutenberg.org/ebooks/search.opds/?query=l.zh"
+                ),
+                OPDSServer(
+                    name: "古登堡计划 · 全球公版书库",
+                    feedURL: "https://www.gutenberg.org/ebooks/search.opds/"
+                )
+            ]
+            saveOPDSServers()
+        }
     }
 
     // MARK: - Bookshelf CRUD
